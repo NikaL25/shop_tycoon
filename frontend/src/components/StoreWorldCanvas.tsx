@@ -234,16 +234,16 @@ export function StoreWorldCanvas({
             </g>
 
             {/* Striped Entrance Awning */}
-            <g transform="translate(495, 222)">
+            <g transform="translate(536, 192)">
               {[0, 1, 2, 3, 4, 5].map((stripe) => (
                 <polygon
                   key={stripe}
-                  points={`${stripe * 14},${stripe * 6} ${stripe * 14 + 14},${stripe * 6 + 6} ${stripe * 14 + 2},${stripe * 6 + 22} ${stripe * 14 - 12},${stripe * 6 + 16}`}
+                  points={`${stripe * 13},${stripe * 6} ${stripe * 13 + 13},${stripe * 6 + 6} ${stripe * 13 + 2},${stripe * 6 + 20} ${stripe * 13 - 11},${stripe * 6 + 14}`}
                   fill={stripe % 2 === 0 ? stageTheme.awningA : stageTheme.awningB}
                   opacity="0.92"
                 />
               ))}
-              <text x="15" y="54" fill="#94a3b8" fontSize="9" fontWeight="700">
+              <text x="18" y="52" fill="#94a3b8" fontSize="8.5" fontWeight="700">
                 ENTRANCE
               </text>
             </g>
@@ -394,21 +394,27 @@ export function StoreWorldCanvas({
           )}
 
           {/* Animated Shoppers walking through the store */}
-          <g className="animate-walk-1" transform="translate(300, 290)">
-            <ellipse cx="0" cy="12" rx="7" ry="3.5" fill="#020617" opacity="0.6" />
-            <rect x="-5" y="-2" width="10" height="12" rx="4" fill="#f97316" />
-            <circle cx="0" cy="-7" r="5" fill="#fed7aa" />
+          <g transform="translate(310, 275)">
+            <g className="animate-walk-1">
+              <ellipse cx="0" cy="12" rx="7" ry="3.5" fill="#020617" opacity="0.6" />
+              <rect x="-5" y="-2" width="10" height="12" rx="4" fill="#f97316" />
+              <circle cx="0" cy="-7" r="5" fill="#fed7aa" />
+            </g>
           </g>
-          <g className="animate-walk-2" transform="translate(465, 195)">
-            <ellipse cx="0" cy="12" rx="7" ry="3.5" fill="#020617" opacity="0.6" />
-            <rect x="-5" y="-2" width="10" height="12" rx="4" fill="#10b981" />
-            <circle cx="0" cy="-7" r="5" fill="#fde68a" />
+          <g transform="translate(455, 210)">
+            <g className="animate-walk-2">
+              <ellipse cx="0" cy="12" rx="7" ry="3.5" fill="#020617" opacity="0.6" />
+              <rect x="-5" y="-2" width="10" height="12" rx="4" fill="#10b981" />
+              <circle cx="0" cy="-7" r="5" fill="#fde68a" />
+            </g>
           </g>
           {level >= 2 && (
-            <g className="animate-walk-3" transform="translate(215, 285)">
-              <ellipse cx="0" cy="12" rx="7" ry="3.5" fill="#020617" opacity="0.6" />
-              <rect x="-5" y="-2" width="10" height="12" rx="4" fill="#a855f7" />
-              <circle cx="0" cy="-7" r="5" fill="#fecdd3" />
+            <g transform="translate(230, 265)">
+              <g className="animate-walk-3">
+                <ellipse cx="0" cy="12" rx="7" ry="3.5" fill="#020617" opacity="0.6" />
+                <rect x="-5" y="-2" width="10" height="12" rx="4" fill="#a855f7" />
+                <circle cx="0" cy="-7" r="5" fill="#fecdd3" />
+              </g>
             </g>
           )}
 

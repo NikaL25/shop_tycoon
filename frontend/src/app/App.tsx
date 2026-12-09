@@ -52,7 +52,11 @@ const NAV_ITEMS = [
 ]
 
 function AppShell() {
-  const [page, setPage] = useState<string>('dashboard')
+  const initialPage = (() => {
+    const param = new URLSearchParams(window.location.search).get('page')
+    return param && NAV_ITEMS.some((i) => i.id === param) ? param : 'dashboard'
+  })()
+  const [page, setPage] = useState<string>(initialPage)
   const [selectedStoreId, setSelectedStoreId] = useState<number | null>(null)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
@@ -63,11 +67,14 @@ function AppShell() {
   const navigate = (next: string) => {
     setPage(next)
     setMobileMenuOpen(false)
+    const url = new URL(window.location.href)
+    url.searchParams.set('page', next)
+    window.history.replaceState({}, '', url.toString())
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   return (
-    <div className="min-h-screen bg-[#070b14] text-slate-100 flex">
+    <div className="min-h-screen bg-[#070b14] text-slate-100 flex overflow-x-hidden">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-slate-800/90 bg-slate-950/95 px-4 py-5">
         <div className="flex items-center gap-3 px-2 pb-5 border-b border-slate-800/80">

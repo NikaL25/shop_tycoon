@@ -45,6 +45,8 @@ def main() -> int:
         products = client.get("/products").json()["items"]
         coffee = next(p for p in products if p["name"] == "Artisan Coffee")
         chips = next(p for p in products if p["name"] == "Crispy Potato Chips")
+        croissant = next(p for p in products if p["name"] == "Butter Croissant")
+        apples = next(p for p in products if p["name"] == "Red Apples Pack")
 
         # 2. Receive a wholesale purchase
         buy = client.post(
@@ -52,10 +54,12 @@ def main() -> int:
             json={
                 "store_id": store_id,
                 "items": [
-                    {"product_id": coffee["id"], "quantity": 25},
-                    {"product_id": chips["id"], "quantity": 30},
+                    {"product_id": coffee["id"], "quantity": 12},
+                    {"product_id": chips["id"], "quantity": 25},
+                    {"product_id": croissant["id"], "quantity": 15},
+                    {"product_id": apples["id"], "quantity": 15},
                 ],
-                "description": "Demo wholesale restock (Coffee + Chips)",
+                "description": "Demo wholesale restock (Coffee, Chips, Croissants, Apples)",
             },
         )
         buy.raise_for_status()
@@ -93,7 +97,7 @@ def main() -> int:
                     "name": "Auto-Restock Artisan Coffee",
                     "store_id": store_id,
                     "product_id": coffee["id"],
-                    "minimum_quantity": 12,
+                    "minimum_quantity": 15,
                     "reorder_quantity": 30,
                     "is_active": True,
                 },
@@ -103,10 +107,10 @@ def main() -> int:
         else:
             print("4. Automation rule for Artisan Coffee already configured.")
 
-        # 5. Simulate 4 reproducible game days (seed=2026)
+        # 5. Simulate 5 reproducible game days (seed=2026)
         sim = client.post(
             "/simulation/run",
-            json={"days": 4, "seed": 2026, "run_automation_daily": True},
+            json={"days": 5, "seed": 2026, "run_automation_daily": True},
         )
         sim.raise_for_status()
         sim_data = sim.json()
