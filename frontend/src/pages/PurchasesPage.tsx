@@ -2,12 +2,15 @@ import React, { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertCircle, Minus, Plus, Search, ShoppingCart, Trash2, Truck } from 'lucide-react'
 import { api, ApiClientError } from '../services/api'
+import { queryKeys } from '../hooks/queryKeys'
 import { useCreatePurchase, useStores, useSuppliers } from '../hooks/useShopData'
+import { useLayoutContext } from '../components/layout/AppLayout'
 import { Badge, Card, ConfirmDialog } from '../components/ui/ui'
 import { formatMoney, getProductEmoji } from '../utils/format'
 import { useToast } from '../components/common/ToastProvider'
 
-export function PurchasesPage({ selectedStoreId }: { selectedStoreId: number | null }) {
+export function PurchasesPage() {
+  const { selectedStoreId } = useLayoutContext()
   const { notify } = useToast()
   const { data: stores = [] } = useStores()
   const { data: suppliers = [] } = useSuppliers()
@@ -21,7 +24,7 @@ export function PurchasesPage({ selectedStoreId }: { selectedStoreId: number | n
   const [confirmOpen, setConfirmOpen] = useState(false)
 
   const { data: invPage } = useQuery({
-    queryKey: ['inventory', 'market', activeStore?.id],
+    queryKey: queryKeys.inventory.market(activeStore?.id),
     queryFn: () => api.getInventory({ store_id: activeStore?.id, page_size: 100 }),
     enabled: Boolean(activeStore?.id),
   })

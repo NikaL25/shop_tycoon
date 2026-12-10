@@ -1,109 +1,194 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import { api } from '../services/api'
+import { queryKeys } from './queryKeys'
 
-export function useInvalidateAll() {
-  const qc = useQueryClient()
-  return () => {
-    qc.invalidateQueries()
-  }
+/**
+ * Invalidate only the exact list of affected query keys for a mutation.
+ */
+export async function invalidateKeys(qc: QueryClient, keys: readonly QueryKey[]): Promise<void> {
+  await Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })))
 }
 
 export function useStores() {
-  return useQuery({ queryKey: ['stores'], queryFn: api.getStores })
+  return useQuery({ queryKey: queryKeys.stores.all, queryFn: api.getStores })
 }
 
 export function useSuppliers() {
-  return useQuery({ queryKey: ['suppliers'], queryFn: api.getSuppliers })
+  return useQuery({ queryKey: queryKeys.suppliers.all, queryFn: api.getSuppliers })
 }
 
 export function useProgression() {
-  return useQuery({ queryKey: ['progression'], queryFn: api.getProgressionStatus })
+  return useQuery({
+    queryKey: queryKeys.progression.status,
+    queryFn: api.getProgressionStatus,
+  })
 }
 
 export function useNetworkAnalytics() {
-  return useQuery({ queryKey: ['network'], queryFn: api.getNetworkAnalytics })
+  return useQuery({
+    queryKey: queryKeys.progression.network,
+    queryFn: api.getNetworkAnalytics,
+  })
 }
 
 export function useFinanceSummary(storeId?: number | null) {
   return useQuery({
-    queryKey: ['finance', 'summary', storeId ?? 'all'],
+    queryKey: queryKeys.finance.summary(storeId),
     queryFn: () => api.getFinanceSummary(storeId),
   })
 }
 
 export function useDailyFinance(storeId?: number | null) {
   return useQuery({
-    queryKey: ['finance', 'daily', storeId ?? 'all'],
+    queryKey: queryKeys.finance.daily(storeId),
     queryFn: () => api.getDailyFinance(storeId),
   })
 }
 
 export function useReconciliation(storeId?: number | null) {
   return useQuery({
-    queryKey: ['finance', 'reconcile', storeId ?? 'all'],
+    queryKey: queryKeys.finance.reconcile(storeId),
     queryFn: () => api.reconcileFinance(storeId),
   })
 }
 
 export function useGameDays(limit = 30) {
   return useQuery({
-    queryKey: ['simulation', 'days', limit],
+    queryKey: queryKeys.simulation.days(limit),
     queryFn: () => api.getGameDays(limit),
   })
 }
 
 export function useRunSimulation() {
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: api.runSimulation,
-    onSuccess: invalidateAll,
+    onSuccess: () =>
+      invalidateKeys(qc, [
+        queryKeys.stores.all,
+        queryKeys.inventory.all,
+        queryKeys.operations.all,
+        queryKeys.finance.all,
+        queryKeys.simulation.all,
+        queryKeys.automation.all,
+        queryKeys.progression.status,
+        queryKeys.progression.network,
+      ]),
   })
 }
 
 export function useCreatePurchase() {
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: api.createPurchase,
-    onSuccess: invalidateAll,
+    onSuccess: () =>
+      invalidateKeys(qc, [
+        queryKeys.stores.all,
+        queryKeys.inventory.all,
+        queryKeys.operations.all,
+        queryKeys.finance.all,
+        queryKeys.automation.all,
+        queryKeys.progression.status,
+        queryKeys.progression.network,
+      ]),
   })
 }
 
 export function useCreateSale() {
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: api.createSale,
-    onSuccess: invalidateAll,
+    onSuccess: () =>
+      invalidateKeys(qc, [
+        queryKeys.stores.all,
+        queryKeys.inventory.all,
+        queryKeys.operations.all,
+        queryKeys.finance.all,
+        queryKeys.automation.all,
+        queryKeys.progression.status,
+        queryKeys.progression.network,
+      ]),
   })
 }
 
 export function useCreateWithdrawal() {
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: api.createOwnerWithdrawal,
-    onSuccess: invalidateAll,
+    onSuccess: () =>
+      invalidateKeys(qc, [
+        queryKeys.stores.all,
+        queryKeys.operations.all,
+        queryKeys.finance.all,
+        queryKeys.progression.status,
+        queryKeys.progression.network,
+      ]),
   })
 }
 
 export function useCreateExpense() {
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: api.createOperatingExpense,
-    onSuccess: invalidateAll,
+    onSuccess: () =>
+      invalidateKeys(qc, [
+        queryKeys.stores.all,
+        queryKeys.operations.all,
+        queryKeys.finance.all,
+        queryKeys.progression.status,
+        queryKeys.progression.network,
+      ]),
   })
 }
 
 export function useUpgradeStage() {
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: api.upgradeStage,
-    onSuccess: invalidateAll,
+    onSuccess: () =>
+      invalidateKeys(qc, [
+        queryKeys.stores.all,
+        queryKeys.progression.status,
+        queryKeys.progression.network,
+      ]),
   })
 }
 
 export function useCreateStore() {
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: api.createStore,
-    onSuccess: invalidateAll,
+    onSuccess: () =>
+      invalidateKeys(qc, [
+        queryKeys.stores.all,
+        queryKeys.inventory.all,
+        queryKeys.operations.all,
+        queryKeys.finance.all,
+        queryKeys.demand.all,
+        queryKeys.progression.status,
+        queryKeys.progression.network,
+      ]),
+  })
+}
+
+export function useRunAutomationCheck() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (storeId?: number | null) => api.runAutomationCheck(storeId),
+    onSuccess: (res) => {
+      if (res.executed_count > 0) {
+        return invalidateKeys(qc, [
+          queryKeys.automation.all,
+          queryKeys.stores.all,
+          queryKeys.inventory.all,
+          queryKeys.operations.all,
+          queryKeys.finance.all,
+          queryKeys.progression.status,
+          queryKeys.progression.network,
+        ])
+      }
+      return invalidateKeys(qc, [queryKeys.automation.all])
+    },
   })
 }

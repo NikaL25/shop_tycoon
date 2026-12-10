@@ -9,7 +9,7 @@ interface StoreWorldCanvasProps {
   currentDay: number
   recentCustomers?: number
   compact?: boolean
-  onNavigate?: (page: string) => void
+  onNavigate?: (path: string) => void
 }
 
 interface ShelfZone {
@@ -476,13 +476,13 @@ export function StoreWorldCanvas({
             {onNavigate && (
               <div className="mt-3 flex gap-2">
                 <button
-                  onClick={() => onNavigate('purchases')}
+                  onClick={() => onNavigate('/purchases')}
                   className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30"
                 >
                   <ShoppingCart className="h-3.5 w-3.5" /> Restock
                 </button>
                 <button
-                  onClick={() => onNavigate('sales')}
+                  onClick={() => onNavigate('/sales')}
                   className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-sky-500/20 border border-sky-500/40 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/30"
                 >
                   Sell <ArrowRight className="h-3.5 w-3.5" />
@@ -505,7 +505,7 @@ export function StoreWorldCanvas({
           </div>
           {onNavigate && (
             <button
-              onClick={() => onNavigate('purchases')}
+              onClick={() => onNavigate('/purchases')}
               className="font-semibold text-amber-300 underline-offset-2 hover:underline"
             >
               Order supplies →

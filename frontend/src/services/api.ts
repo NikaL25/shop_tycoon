@@ -1,5 +1,6 @@
 import type {
   ApiErrorPayload,
+  AuthResponse,
   AutomationCheckResponse,
   AutomationLog,
   AutomationRule,
@@ -21,9 +22,19 @@ import type {
   SimulationRunResponse,
   Store,
   Supplier,
+  User,
 } from '../types/api'
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/+$/, '')
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+let unauthorizedHandler: (() => void) | null = null
+let activeRefreshPromise: Promise<boolean> | null = null
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
+}
 
 export class ApiClientError extends Error {
   code: string
@@ -39,6 +50,19 @@ export class ApiClientError extends Error {
   }
 }
 
+function getCookie(name: string): string | null {
+  if (typeof document === 'undefined') return null
+  const prefix = `${name}=`
+  const parts = document.cookie.split(';')
+  for (const part of parts) {
+    const trimmed = part.trim()
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length))
+    }
+  }
+  return null
+}
+
 function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
   const qs = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
@@ -50,14 +74,57 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
   return encoded ? `?${encoded}` : ''
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+function buildHeaders(method: string, extra?: HeadersInit): Headers {
+  const headers = new Headers(extra)
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  if (MUTATING_METHODS.has(method.toUpperCase())) {
+    const csrf = getCookie('csrf_token')
+    if (csrf && !headers.has('X-CSRF-Token')) {
+      headers.set('X-CSRF-Token', csrf)
+    }
+  }
+  return headers
+}
+
+async function tryRefreshSession(): Promise<boolean> {
+  if (activeRefreshPromise) {
+    return activeRefreshPromise
+  }
+  activeRefreshPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildHeaders('POST'),
+      })
+      return res.ok
+    } catch {
+      return false
+    } finally {
+      activeRefreshPromise = null
+    }
+  })()
+  return activeRefreshPromise
+}
+
+async function request<T>(path: string, init?: RequestInit, allowRefresh = true): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase()
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
     ...init,
+    method,
+    credentials: 'include',
+    headers: buildHeaders(method, init?.headers),
   })
+
+  if (res.status === 401 && allowRefresh && !path.startsWith('/auth/')) {
+    const refreshed = await tryRefreshSession()
+    if (refreshed) {
+      return request<T>(path, init, false)
+    }
+    unauthorizedHandler?.()
+  }
 
   if (!res.ok) {
     let payload: ApiErrorPayload | null = null
@@ -75,6 +142,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // Authentication
+  authRegister: (body: { email: string; password: string }) =>
+    request<AuthResponse>('/auth/register', { method: 'POST', body: JSON.stringify(body) }, false),
+
+  authLogin: (body: { email: string; password: string }) =>
+    request<AuthResponse>('/auth/login', { method: 'POST', body: JSON.stringify(body) }, false),
+
+  authRefresh: () => request<AuthResponse>('/auth/refresh', { method: 'POST' }, false),
+
+  authLogout: () => request<{ message: string }>('/auth/logout', { method: 'POST' }, false),
+
+  authMe: () => request<User>('/auth/me', undefined, true),
+
   // Stores & Suppliers
   getStores: () => request<Store[]>('/stores'),
   createStore: (body: { name: string; initial_capital: string }) =>

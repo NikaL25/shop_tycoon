@@ -1,44 +1,56 @@
-import React from 'react'
+import React, { useEffect } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Bot, Play, ShoppingBag, ShoppingCart, Sparkles } from 'lucide-react'
 import { api, ApiClientError } from '../services/api'
+import { queryKeys } from '../hooks/queryKeys'
 import {
   useFinanceSummary,
   useGameDays,
-  useInvalidateAll,
   useProgression,
+  useRunAutomationCheck,
   useRunSimulation,
   useStores,
 } from '../hooks/useShopData'
+import { useLayoutContext } from '../components/layout/AppLayout'
 import { StoreWorldCanvas } from '../components/store/StoreWorldCanvas'
 import { Badge, Card } from '../components/ui/ui'
 import { formatMoney, formatStoreType } from '../utils/format'
 import { useToast } from '../components/common/ToastProvider'
 
-export function StoreWorldPage({
-  selectedStoreId,
-  onSelectStore,
-  onNavigate,
-}: {
-  selectedStoreId: number | null
-  onSelectStore: (id: number | null) => void
-  onNavigate: (page: string) => void
-}) {
+export function StoreWorldPage() {
+  const { selectedStoreId, setSelectedStoreId } = useLayoutContext()
+  const { storeId: routeStoreIdParam } = useParams<{ storeId?: string }>()
+  const navigate = useNavigate()
   const { notify } = useToast()
-  const invalidateAll = useInvalidateAll()
+
   const { data: stores = [] } = useStores()
   const { data: progression } = useProgression()
   const { data: days = [] } = useGameDays(5)
-  const activeStore = stores.find((s) => s.id === selectedStoreId) ?? stores[0]
+
+  const routeStoreId = routeStoreIdParam ? Number(routeStoreIdParam) : null
+  const resolvedStoreId =
+    routeStoreId && !Number.isNaN(routeStoreId) ? routeStoreId : selectedStoreId
+
+  useEffect(() => {
+    if (routeStoreId && !Number.isNaN(routeStoreId) && stores.some((s) => s.id === routeStoreId)) {
+      if (selectedStoreId !== routeStoreId) {
+        setSelectedStoreId(routeStoreId)
+      }
+    }
+  }, [routeStoreId, stores, selectedStoreId, setSelectedStoreId])
+
+  const activeStore = stores.find((s) => s.id === resolvedStoreId) ?? stores[0]
   const { data: summary } = useFinanceSummary(activeStore?.id)
 
   const { data: invPage } = useQuery({
-    queryKey: ['inventory', 'store-world', activeStore?.id],
+    queryKey: queryKeys.inventory.storeWorld(activeStore?.id),
     queryFn: () => api.getInventory({ store_id: activeStore?.id, page_size: 100 }),
     enabled: Boolean(activeStore?.id),
   })
 
   const runSim = useRunSimulation()
+  const runAutoCheck = useRunAutomationCheck()
 
   const handleQuickDay = () => {
     runSim.mutate(
@@ -58,18 +70,19 @@ export function StoreWorldPage({
     )
   }
 
-  const handleQuickAuto = async () => {
-    try {
-      const res = await api.runAutomationCheck(activeStore?.id)
-      invalidateAll()
-      notify(
-        res.failed_count > 0 ? 'info' : 'success',
-        'Automation Check Finished',
-        `Executed: ${res.executed_count}, Failed: ${res.failed_count}, Skipped: ${res.skipped_count}.`
-      )
-    } catch (err) {
-      notify('error', 'Automation failed', err instanceof ApiClientError ? err.message : 'Error')
-    }
+  const handleQuickAuto = () => {
+    runAutoCheck.mutate(activeStore?.id, {
+      onSuccess: (res) => {
+        notify(
+          res.failed_count > 0 ? 'info' : 'success',
+          'Automation Check Finished',
+          `Executed: ${res.executed_count}, Failed: ${res.failed_count}, Skipped: ${res.skipped_count}.`
+        )
+      },
+      onError: (err) => {
+        notify('error', 'Automation failed', err instanceof ApiClientError ? err.message : 'Error')
+      },
+    })
   }
 
   return (
@@ -87,7 +100,10 @@ export function StoreWorldPage({
           {stores.map((s) => (
             <button
               key={s.id}
-              onClick={() => onSelectStore(s.id)}
+              onClick={() => {
+                setSelectedStoreId(s.id)
+                navigate(`/stores/${s.id}`)
+              }}
               className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
                 activeStore?.id === s.id
                   ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
@@ -105,7 +121,7 @@ export function StoreWorldPage({
         inventory={invPage?.items ?? []}
         currentDay={progression?.current_day ?? 0}
         recentCustomers={summary?.total_customers ?? 0}
-        onNavigate={onNavigate}
+        onNavigate={(path) => navigate(path)}
       />
 
       {/* Action Bar */}
@@ -119,20 +135,21 @@ export function StoreWorldPage({
           {runSim.isPending ? 'Opening Store...' : 'Simulate Next Day'}
         </button>
         <button
-          onClick={() => onNavigate('purchases')}
+          onClick={() => navigate('/purchases')}
           className="flex items-center justify-center gap-2 rounded-2xl border border-slate-700 bg-slate-900 px-4 py-3.5 text-sm font-semibold text-white hover:bg-slate-800"
         >
           <ShoppingCart className="h-4 w-4 text-amber-400" /> Order from Suppliers
         </button>
         <button
-          onClick={() => onNavigate('sales')}
+          onClick={() => navigate('/sales')}
           className="flex items-center justify-center gap-2 rounded-2xl border border-slate-700 bg-slate-900 px-4 py-3.5 text-sm font-semibold text-white hover:bg-slate-800"
         >
           <ShoppingBag className="h-4 w-4 text-sky-400" /> Open POS Register
         </button>
         <button
           onClick={handleQuickAuto}
-          className="flex items-center justify-center gap-2 rounded-2xl border border-violet-500/40 bg-violet-500/15 px-4 py-3.5 text-sm font-semibold text-violet-200 hover:bg-violet-500/25"
+          disabled={runAutoCheck.isPending}
+          className="flex items-center justify-center gap-2 rounded-2xl border border-violet-500/40 bg-violet-500/15 px-4 py-3.5 text-sm font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
         >
           <Bot className="h-4 w-4 text-violet-300" /> Run Auto-Reorder Check
         </button>

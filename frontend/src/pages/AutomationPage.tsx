@@ -1,27 +1,30 @@
 import React, { useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, Play, Plus, Power, Trash2 } from 'lucide-react'
 import { api, ApiClientError } from '../services/api'
-import { useInvalidateAll, useStores } from '../hooks/useShopData'
+import { queryKeys } from '../hooks/queryKeys'
+import { invalidateKeys, useRunAutomationCheck, useStores } from '../hooks/useShopData'
+import { useLayoutContext } from '../components/layout/AppLayout'
 import { Badge, Card, Modal } from '../components/ui/ui'
 import { formatDateTime, formatMoney } from '../utils/format'
 import { useToast } from '../components/common/ToastProvider'
 
-export function AutomationPage({ selectedStoreId }: { selectedStoreId: number | null }) {
+export function AutomationPage() {
+  const { selectedStoreId } = useLayoutContext()
   const { notify } = useToast()
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   const { data: stores = [] } = useStores()
 
   const { data: productsPage } = useQuery({
-    queryKey: ['products', 'all'],
+    queryKey: queryKeys.products.catalog(),
     queryFn: () => api.getProducts({ page_size: 100 }),
   })
   const { data: rules = [] } = useQuery({
-    queryKey: ['automation', 'rules', selectedStoreId ?? 'all'],
+    queryKey: queryKeys.automation.rules(selectedStoreId),
     queryFn: () => api.getAutomationRules(selectedStoreId),
   })
   const { data: logs = [] } = useQuery({
-    queryKey: ['automation', 'logs', selectedStoreId ?? 'all'],
+    queryKey: queryKeys.automation.logs(selectedStoreId),
     queryFn: () => api.getAutomationLogs(selectedStoreId, 50),
   })
 
@@ -35,7 +38,7 @@ export function AutomationPage({ selectedStoreId }: { selectedStoreId: number | 
   const createRule = useMutation({
     mutationFn: api.createAutomationRule,
     onSuccess: (r) => {
-      invalidateAll()
+      void invalidateKeys(qc, [queryKeys.automation.all])
       setCreateOpen(false)
       notify('success', 'Rule Created', `"${r.name}" will reorder ${r.reorder_quantity}x ${r.product_name} when stock < ${r.minimum_quantity}.`)
     },
@@ -48,7 +51,7 @@ export function AutomationPage({ selectedStoreId }: { selectedStoreId: number | 
     mutationFn: ({ id, is_active }: { id: number; is_active: boolean }) =>
       api.updateAutomationRule(id, { is_active }),
     onSuccess: () => {
-      invalidateAll()
+      void invalidateKeys(qc, [queryKeys.automation.all])
       notify('info', 'Rule Updated', 'Automation rule status changed.')
     },
   })
@@ -56,25 +59,28 @@ export function AutomationPage({ selectedStoreId }: { selectedStoreId: number | 
   const deleteRule = useMutation({
     mutationFn: api.deleteAutomationRule,
     onSuccess: () => {
-      invalidateAll()
+      void invalidateKeys(qc, [queryKeys.automation.all])
       notify('info', 'Rule Deleted', 'Automation rule removed.')
     },
   })
 
-  const runCheck = useMutation({
-    mutationFn: () => api.runAutomationCheck(selectedStoreId),
-    onSuccess: (res) => {
-      invalidateAll()
-      notify(
-        res.failed_count > 0 ? 'info' : 'success',
-        'Automation Check Complete',
-        `Checked ${res.checked_rules} rule(s): ${res.executed_count} executed, ${res.failed_count} failed, ${res.skipped_count} healthy.`
-      )
-    },
-    onError: (err) => {
-      notify('error', 'Check Failed', err instanceof ApiClientError ? err.message : 'Error')
-    },
-  })
+  const runCheckMutation = useRunAutomationCheck()
+  const runCheck = {
+    isPending: runCheckMutation.isPending,
+    mutate: () =>
+      runCheckMutation.mutate(selectedStoreId, {
+        onSuccess: (res) => {
+          notify(
+            res.failed_count > 0 ? 'info' : 'success',
+            'Automation Check Complete',
+            `Checked ${res.checked_rules} rule(s): ${res.executed_count} executed, ${res.failed_count} failed, ${res.skipped_count} healthy.`
+          )
+        },
+        onError: (err) => {
+          notify('error', 'Check Failed', err instanceof ApiClientError ? err.message : 'Error')
+        },
+      }),
+  }
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault()

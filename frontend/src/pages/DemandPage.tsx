@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Info, RotateCcw, Sliders } from 'lucide-react'
 import {
   Bar,
@@ -12,25 +12,28 @@ import {
   YAxis,
 } from 'recharts'
 import { api, ApiClientError } from '../services/api'
-import { useInvalidateAll } from '../hooks/useShopData'
+import { queryKeys } from '../hooks/queryKeys'
+import { invalidateKeys } from '../hooks/useShopData'
+import { useLayoutContext } from '../components/layout/AppLayout'
 import { Badge, Card, ConfirmDialog } from '../components/ui/ui'
 import { formatDateTime } from '../utils/format'
 import { useToast } from '../components/common/ToastProvider'
 
-export function DemandPage({ selectedStoreId }: { selectedStoreId: number | null }) {
+export function DemandPage() {
+  const { selectedStoreId } = useLayoutContext()
   const { notify } = useToast()
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
 
   const [alpha, setAlpha] = useState('0.30')
   const [lookback, setLookback] = useState(5)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
 
   const { data: profiles = [] } = useQuery({
-    queryKey: ['demand', 'profiles', selectedStoreId ?? 'all'],
+    queryKey: queryKeys.demand.profiles(selectedStoreId),
     queryFn: () => api.getDemandProfiles(selectedStoreId),
   })
   const { data: logs = [] } = useQuery({
-    queryKey: ['demand', 'logs', selectedStoreId ?? 'all'],
+    queryKey: queryKeys.demand.logs(selectedStoreId),
     queryFn: () => api.getDemandLogs(selectedStoreId, 50),
   })
 
@@ -42,7 +45,7 @@ export function DemandPage({ selectedStoreId }: { selectedStoreId: number | null
         lookback_days: lookback,
       }),
     onSuccess: (res) => {
-      invalidateAll()
+      void invalidateKeys(qc, [queryKeys.demand.all])
       notify(
         'success',
         `Adapted ${res.adapted_count} Forecast(s)`,
@@ -58,7 +61,7 @@ export function DemandPage({ selectedStoreId }: { selectedStoreId: number | null
     mutationFn: () => api.resetDemand({ store_id: selectedStoreId }),
     onSuccess: (res) => {
       setResetConfirmOpen(false)
-      invalidateAll()
+      void invalidateKeys(qc, [queryKeys.demand.all])
       notify('info', 'Forecasts Reset', res.message)
     },
     onError: (err) => {

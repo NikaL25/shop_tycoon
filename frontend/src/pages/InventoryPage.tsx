@@ -1,17 +1,20 @@
 import React, { useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpDown, Plus, Search } from 'lucide-react'
 import { api, ApiClientError } from '../services/api'
-import { useInvalidateAll, useStores, useSuppliers } from '../hooks/useShopData'
+import { queryKeys } from '../hooks/queryKeys'
+import { invalidateKeys, useStores, useSuppliers } from '../hooks/useShopData'
+import { useLayoutContext } from '../components/layout/AppLayout'
 import { Badge, Card, Modal, PaginationBar } from '../components/ui/ui'
 import { formatMoney, getProductEmoji } from '../utils/format'
 import { useToast } from '../components/common/ToastProvider'
 
 const CATEGORIES = ['Beverages', 'Bakery', 'Snacks', 'Fresh Produce', 'Dairy']
 
-export function InventoryPage({ selectedStoreId }: { selectedStoreId: number | null }) {
+export function InventoryPage() {
+  const { selectedStoreId } = useLayoutContext()
   const { notify } = useToast()
-  const invalidateAll = useInvalidateAll()
+  const qc = useQueryClient()
   const { data: stores = [] } = useStores()
   const { data: suppliers = [] } = useSuppliers()
 
@@ -34,7 +37,15 @@ export function InventoryPage({ selectedStoreId }: { selectedStoreId: number | n
   const [baseDemand, setBaseDemand] = useState('4.00')
 
   const { data, isLoading } = useQuery({
-    queryKey: ['inventory', selectedStoreId ?? 'all', search, category, stockStatus, sortBy, sortDir, page],
+    queryKey: queryKeys.inventory.list({
+      storeId: selectedStoreId,
+      search,
+      category,
+      stockStatus,
+      sortBy,
+      sortDir,
+      page,
+    }),
     queryFn: () =>
       api.getInventory({
         store_id: selectedStoreId,
@@ -51,7 +62,11 @@ export function InventoryPage({ selectedStoreId }: { selectedStoreId: number | n
   const createProd = useMutation({
     mutationFn: api.createProduct,
     onSuccess: (prod) => {
-      invalidateAll()
+      void invalidateKeys(qc, [
+        queryKeys.products.all,
+        queryKeys.inventory.all,
+        queryKeys.demand.all,
+      ])
       setAddOpen(false)
       setSku('')
       setName('')

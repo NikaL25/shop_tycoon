@@ -2,12 +2,15 @@ import React, { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Minus, Play, Plus, ShoppingBag, Trash2 } from 'lucide-react'
 import { api, ApiClientError } from '../services/api'
+import { queryKeys } from '../hooks/queryKeys'
 import { useCreateSale, useRunSimulation, useStores } from '../hooks/useShopData'
+import { useLayoutContext } from '../components/layout/AppLayout'
 import { Badge, Card } from '../components/ui/ui'
 import { formatMoney, getProductEmoji } from '../utils/format'
 import { useToast } from '../components/common/ToastProvider'
 
-export function SalesPage({ selectedStoreId }: { selectedStoreId: number | null }) {
+export function SalesPage() {
+  const { selectedStoreId } = useLayoutContext()
   const { notify } = useToast()
   const { data: stores = [] } = useStores()
   const [storeId, setStoreId] = useState<number | null>(selectedStoreId)
@@ -18,7 +21,7 @@ export function SalesPage({ selectedStoreId }: { selectedStoreId: number | null 
   const [seed, setSeed] = useState('42')
 
   const { data: invPage } = useQuery({
-    queryKey: ['inventory', 'pos', activeStore?.id],
+    queryKey: queryKeys.inventory.pos(activeStore?.id),
     queryFn: () => api.getInventory({ store_id: activeStore?.id, page_size: 100 }),
     enabled: Boolean(activeStore?.id),
   })

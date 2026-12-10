@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import {
   Activity,
   Bot,
   LayoutDashboard,
+  LogOut,
   Menu,
   Package,
   Receipt,
@@ -13,38 +15,37 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
+import { useAuth } from '../auth/AuthProvider'
 import { useFinanceSummary, useProgression, useStores } from '../../hooks/useShopData'
 import { formatMoney } from '../../utils/format'
-import { DashboardPage } from '../../pages/DashboardPage'
-import { StoreWorldPage } from '../../pages/StoreWorldPage'
-import { InventoryPage } from '../../pages/InventoryPage'
-import { PurchasesPage } from '../../pages/PurchasesPage'
-import { SalesPage } from '../../pages/SalesPage'
-import { FinancePage } from '../../pages/FinancePage'
-import { OperationsPage } from '../../pages/OperationsPage'
-import { AutomationPage } from '../../pages/AutomationPage'
-import { DemandPage } from '../../pages/DemandPage'
-import { ProgressionPage } from '../../pages/ProgressionPage'
+
+export interface LayoutOutletContext {
+  selectedStoreId: number | null
+  setSelectedStoreId: (id: number | null) => void
+}
+
+export function useLayoutContext(): LayoutOutletContext {
+  return useOutletContext<LayoutOutletContext>()
+}
 
 const NAV_ITEMS = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'store', label: 'Store World', icon: StoreIcon },
-  { id: 'inventory', label: 'Inventory', icon: Package },
-  { id: 'purchases', label: 'Suppliers', icon: Truck },
-  { id: 'sales', label: 'Sales & Sim', icon: ShoppingBag },
-  { id: 'finance', label: 'Finance', icon: Wallet },
-  { id: 'operations', label: 'Operations', icon: Receipt },
-  { id: 'automation', label: 'Automation', icon: Bot },
-  { id: 'demand', label: 'Demand', icon: Activity },
-  { id: 'progression', label: 'Growth', icon: Rocket },
+  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/stores', label: 'Store World', icon: StoreIcon },
+  { to: '/inventory', label: 'Inventory', icon: Package },
+  { to: '/purchases', label: 'Suppliers', icon: Truck },
+  { to: '/sales', label: 'Sales & Sim', icon: ShoppingBag },
+  { to: '/finance', label: 'Finance', icon: Wallet },
+  { to: '/operations', label: 'Operations', icon: Receipt },
+  { to: '/automation', label: 'Automation', icon: Bot },
+  { to: '/demand', label: 'Demand', icon: Activity },
+  { to: '/growth', label: 'Growth', icon: Rocket },
 ]
 
 export function AppLayout() {
-  const initialPage = (() => {
-    const param = new URLSearchParams(window.location.search).get('page')
-    return param && NAV_ITEMS.some((i) => i.id === param) ? param : 'dashboard'
-  })()
-  const [page, setPage] = useState<string>(initialPage)
+  const { user, logout } = useAuth()
+  const navigate = useNavigate()
+  const location = useLocation()
+
   const [selectedStoreId, setSelectedStoreId] = useState<number | null>(null)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
@@ -52,13 +53,22 @@ export function AppLayout() {
   const { data: summary } = useFinanceSummary(selectedStoreId)
   const { data: progression } = useProgression()
 
-  const navigate = (next: string) => {
-    setPage(next)
+  // Close mobile drawer and scroll to top on route transitions
+  useEffect(() => {
     setMobileMenuOpen(false)
-    const url = new URL(window.location.href)
-    url.searchParams.set('page', next)
-    window.history.replaceState({}, '', url.toString())
     window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [location.pathname])
+
+  // Reset store filter if selected store does not exist in current user's stores
+  useEffect(() => {
+    if (selectedStoreId !== null && stores.length > 0 && !stores.some((s) => s.id === selectedStoreId)) {
+      setSelectedStoreId(null)
+    }
+  }, [selectedStoreId, stores])
+
+  const handleLogout = async () => {
+    await logout()
+    navigate('/login', { replace: true })
   }
 
   return (
@@ -100,23 +110,24 @@ export function AppLayout() {
         <nav className="mt-5 flex-1 space-y-1 overflow-y-auto pr-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon
-            const active = page === item.id
             return (
-              <button
-                key={item.id}
-                onClick={() => navigate(item.id)}
-                className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
-                  active
-                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-sm'
-                    : 'text-slate-400 hover:bg-slate-900 hover:text-white border border-transparent'
-                }`}
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className={({ isActive }) =>
+                  `w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                    isActive
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-sm'
+                      : 'text-slate-400 hover:bg-slate-900 hover:text-white border border-transparent'
+                  }`
+                }
               >
                 <Icon className="h-4 w-4 shrink-0" />
                 <span>{item.label}</span>
-                {item.id === 'progression' && progression?.can_upgrade && (
+                {item.to === '/growth' && progression?.can_upgrade && (
                   <span className="ml-auto h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
                 )}
-              </button>
+              </NavLink>
             )
           })}
         </nav>
@@ -131,6 +142,23 @@ export function AppLayout() {
             {formatMoney(summary?.cash_balance)}
           </div>
           <p className="text-[10px] text-slate-500">Live verified ledger cash</p>
+
+          {user && (
+            <div className="mt-3 pt-2.5 border-t border-slate-800 flex items-center justify-between gap-2">
+              <span className="truncate text-[11px] text-slate-400" title={user.email}>
+                {user.email}
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-semibold text-slate-300 hover:border-rose-500/50 hover:text-rose-300 transition shrink-0"
+                title="Sign out"
+              >
+                <LogOut className="h-3 w-3" />
+                Logout
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -173,23 +201,38 @@ export function AppLayout() {
             <nav className="mt-4 flex-1 space-y-1 overflow-y-auto">
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon
-                const active = page === item.id
                 return (
-                  <button
-                    key={item.id}
-                    onClick={() => navigate(item.id)}
-                    className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
-                      active
-                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                        : 'text-slate-400 hover:bg-slate-900 hover:text-white'
-                    }`}
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    className={({ isActive }) =>
+                      `w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
+                        isActive
+                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                          : 'text-slate-400 hover:bg-slate-900 hover:text-white'
+                      }`
+                    }
                   >
                     <Icon className="h-4 w-4" />
                     <span>{item.label}</span>
-                  </button>
+                  </NavLink>
                 )
               })}
             </nav>
+
+            {user && (
+              <div className="mt-3 pt-3 border-t border-slate-800 flex items-center justify-between gap-2">
+                <span className="truncate text-xs text-slate-400">{user.email}</span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-rose-300"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Logout
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -219,24 +262,7 @@ export function AppLayout() {
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          {page === 'dashboard' && (
-            <DashboardPage selectedStoreId={selectedStoreId} onNavigate={navigate} />
-          )}
-          {page === 'store' && (
-            <StoreWorldPage
-              selectedStoreId={selectedStoreId}
-              onSelectStore={setSelectedStoreId}
-              onNavigate={navigate}
-            />
-          )}
-          {page === 'inventory' && <InventoryPage selectedStoreId={selectedStoreId} />}
-          {page === 'purchases' && <PurchasesPage selectedStoreId={selectedStoreId} />}
-          {page === 'sales' && <SalesPage selectedStoreId={selectedStoreId} />}
-          {page === 'finance' && <FinancePage selectedStoreId={selectedStoreId} />}
-          {page === 'operations' && <OperationsPage selectedStoreId={selectedStoreId} />}
-          {page === 'automation' && <AutomationPage selectedStoreId={selectedStoreId} />}
-          {page === 'demand' && <DemandPage selectedStoreId={selectedStoreId} />}
-          {page === 'progression' && <ProgressionPage />}
+          <Outlet context={{ selectedStoreId, setSelectedStoreId }} />
         </main>
       </div>
     </div>

@@ -39,14 +39,14 @@ import {
   formatOperationType,
   formatSignedMoney,
 } from '../utils/format'
+import { useNavigate } from 'react-router-dom'
+import { useLayoutContext } from '../components/layout/AppLayout'
+import { queryKeys } from '../hooks/queryKeys'
 import { useToast } from '../components/common/ToastProvider'
 
-interface DashboardPageProps {
-  selectedStoreId: number | null
-  onNavigate: (page: string) => void
-}
-
-export function DashboardPage({ selectedStoreId, onNavigate }: DashboardPageProps) {
+export function DashboardPage() {
+  const { selectedStoreId } = useLayoutContext()
+  const navigate = useNavigate()
   const { notify } = useToast()
   const { data: stores = [] } = useStores()
   const { data: summary } = useFinanceSummary(selectedStoreId)
@@ -57,13 +57,13 @@ export function DashboardPage({ selectedStoreId, onNavigate }: DashboardPageProp
     stores.find((s) => s.id === selectedStoreId) ?? stores[0]
 
   const { data: invPage } = useQuery({
-    queryKey: ['inventory', 'world', activeStore?.id],
+    queryKey: queryKeys.inventory.world(activeStore?.id),
     queryFn: () => api.getInventory({ store_id: activeStore?.id, page_size: 100 }),
     enabled: Boolean(activeStore?.id),
   })
 
   const { data: opsPage } = useQuery({
-    queryKey: ['operations', 'recent', selectedStoreId ?? 'all'],
+    queryKey: queryKeys.operations.recent(selectedStoreId),
     queryFn: () => api.getOperations({ store_id: selectedStoreId, page: 1, page_size: 6 }),
   })
 
@@ -214,7 +214,7 @@ export function DashboardPage({ selectedStoreId, onNavigate }: DashboardPageProp
             currentDay={progression?.current_day ?? 0}
             recentCustomers={summary?.total_customers ?? 0}
             compact
-            onNavigate={onNavigate}
+            onNavigate={(path) => navigate(path)}
           />
         </div>
 
@@ -274,13 +274,13 @@ export function DashboardPage({ selectedStoreId, onNavigate }: DashboardPageProp
 
           <div className="mt-5 grid grid-cols-2 gap-2.5 pt-4 border-t border-slate-800">
             <button
-              onClick={() => onNavigate('purchases')}
+              onClick={() => navigate('/purchases')}
               className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2.5 text-xs font-semibold text-white hover:bg-slate-700"
             >
               <ShoppingBag className="h-3.5 w-3.5 text-emerald-400" /> Order Stock
             </button>
             <button
-              onClick={() => onNavigate('progression')}
+              onClick={() => navigate('/growth')}
               className="flex items-center justify-center gap-1.5 rounded-xl bg-violet-500/20 border border-violet-500/40 px-3 py-2.5 text-xs font-semibold text-violet-200 hover:bg-violet-500/30"
             >
               Growth Plan <ArrowRight className="h-3.5 w-3.5" />
@@ -302,7 +302,7 @@ export function DashboardPage({ selectedStoreId, onNavigate }: DashboardPageProp
               </p>
             </div>
             <button
-              onClick={() => onNavigate('finance')}
+              onClick={() => navigate('/finance')}
               className="flex items-center gap-1 text-xs font-semibold text-emerald-400 hover:text-emerald-300"
             >
               Full Finance Report <ArrowUpRight className="h-3.5 w-3.5" />
@@ -349,7 +349,7 @@ export function DashboardPage({ selectedStoreId, onNavigate }: DashboardPageProp
               <Receipt className="h-4 w-4 text-sky-400" /> Recent Events
             </h3>
             <button
-              onClick={() => onNavigate('operations')}
+              onClick={() => navigate('/operations')}
               className="text-xs font-semibold text-sky-400 hover:text-sky-300"
             >
               View all
@@ -361,7 +361,7 @@ export function DashboardPage({ selectedStoreId, onNavigate }: DashboardPageProp
               return (
                 <div
                   key={op.id}
-                  onClick={() => onNavigate('operations')}
+                  onClick={() => navigate('/operations')}
                   className="cursor-pointer rounded-xl border border-slate-800/80 bg-slate-950/60 p-3 transition hover:border-slate-700"
                 >
                   <div className="flex items-center justify-between gap-2">

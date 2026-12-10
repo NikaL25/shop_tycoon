@@ -30,11 +30,13 @@ import {
   useReconciliation,
   useStores,
 } from '../hooks/useShopData'
+import { useLayoutContext } from '../components/layout/AppLayout'
 import { Badge, Card, KpiCard, Modal } from '../components/ui/ui'
 import { formatDateTime, formatMoney } from '../utils/format'
 import { useToast } from '../components/common/ToastProvider'
 
-export function FinancePage({ selectedStoreId }: { selectedStoreId: number | null }) {
+export function FinancePage() {
+  const { selectedStoreId } = useLayoutContext()
   const { notify } = useToast()
   const { data: stores = [] } = useStores()
   const { data: summary } = useFinanceSummary(selectedStoreId)

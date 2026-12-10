@@ -2,6 +2,8 @@ import React, { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpDown, Eye, Search } from 'lucide-react'
 import { api } from '../services/api'
+import { queryKeys } from '../hooks/queryKeys'
+import { useLayoutContext } from '../components/layout/AppLayout'
 import type { Operation } from '../types/api'
 import { Badge, Card, Modal, PaginationBar } from '../components/ui/ui'
 import {
@@ -11,7 +13,8 @@ import {
   formatSignedMoney,
 } from '../utils/format'
 
-export function OperationsPage({ selectedStoreId }: { selectedStoreId: number | null }) {
+export function OperationsPage() {
+  const { selectedStoreId } = useLayoutContext()
   const [search, setSearch] = useState('')
   const [opType, setOpType] = useState('')
   const [source, setSource] = useState('')
@@ -21,7 +24,15 @@ export function OperationsPage({ selectedStoreId }: { selectedStoreId: number | 
   const [selectedOp, setSelectedOp] = useState<Operation | null>(null)
 
   const { data, isLoading } = useQuery({
-    queryKey: ['operations', selectedStoreId ?? 'all', opType, source, search, sortBy, sortDir, page],
+    queryKey: queryKeys.operations.list({
+      storeId: selectedStoreId,
+      opType,
+      source,
+      search,
+      sortBy,
+      sortDir,
+      page,
+    }),
     queryFn: () =>
       api.getOperations({
         store_id: selectedStoreId,
