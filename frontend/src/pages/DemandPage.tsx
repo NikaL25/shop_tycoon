@@ -13,9 +13,9 @@ import {
 } from 'recharts'
 import { api, ApiClientError } from '../services/api'
 import { useInvalidateAll } from '../hooks/useShopData'
-import { Badge, Card, ConfirmDialog } from '../components/ui'
-import { formatDateTime } from '../components/format'
-import { useToast } from '../components/ToastProvider'
+import { Badge, Card, ConfirmDialog } from '../components/ui/ui'
+import { formatDateTime } from '../utils/format'
+import { useToast } from '../components/common/ToastProvider'
 
 export function DemandPage({ selectedStoreId }: { selectedStoreId: number | null }) {
   const { notify } = useToast()

@@ -7,9 +7,9 @@ import {
   useProgression,
   useUpgradeStage,
 } from '../hooks/useShopData'
-import { Badge, Card, Modal } from '../components/ui'
-import { formatMoney, formatStoreType } from '../components/format'
-import { useToast } from '../components/ToastProvider'
+import { Badge, Card, Modal } from '../components/ui/ui'
+import { formatMoney, formatStoreType } from '../utils/format'
+import { useToast } from '../components/common/ToastProvider'
 
 export function ProgressionPage() {
   const { notify } = useToast()

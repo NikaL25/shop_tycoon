@@ -10,10 +10,10 @@ import {
   useRunSimulation,
   useStores,
 } from '../hooks/useShopData'
-import { StoreWorldCanvas } from '../components/StoreWorldCanvas'
-import { Badge, Card } from '../components/ui'
-import { formatMoney, formatStoreType } from '../components/format'
-import { useToast } from '../components/ToastProvider'
+import { StoreWorldCanvas } from '../components/store/StoreWorldCanvas'
+import { Badge, Card } from '../components/ui/ui'
+import { formatMoney, formatStoreType } from '../utils/format'
+import { useToast } from '../components/common/ToastProvider'
 
 export function StoreWorldPage({
   selectedStoreId,

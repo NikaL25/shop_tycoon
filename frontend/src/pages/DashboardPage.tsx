@@ -31,15 +31,15 @@ import {
   useRunSimulation,
   useStores,
 } from '../hooks/useShopData'
-import { Badge, Card, KpiCard } from '../components/ui'
-import { StoreWorldCanvas } from '../components/StoreWorldCanvas'
+import { Badge, Card, KpiCard } from '../components/ui/ui'
+import { StoreWorldCanvas } from '../components/store/StoreWorldCanvas'
 import {
   formatDateTime,
   formatMoney,
   formatOperationType,
   formatSignedMoney,
-} from '../components/format'
-import { useToast } from '../components/ToastProvider'
+} from '../utils/format'
+import { useToast } from '../components/common/ToastProvider'
 
 interface DashboardPageProps {
   selectedStoreId: number | null

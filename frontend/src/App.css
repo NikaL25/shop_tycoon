@@ -1,0 +1,75 @@
+/* Application-level animations and utility classes for Shop Tycoon */
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes walkAcross {
+  0% {
+    transform: translate(0px, 0px);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(65px, -32px);
+    opacity: 0;
+  }
+}
+
+@keyframes walkAcrossReverse {
+  0% {
+    transform: translate(0px, 0px);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-58px, 28px);
+    opacity: 0;
+  }
+}
+
+@keyframes pulseSoft {
+  0%, 100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-float-slow {
+  animation: floatSlow 3.4s ease-in-out infinite;
+}
+
+.animate-walk-1 {
+  animation: walkAcross 7.5s linear infinite;
+}
+
+.animate-walk-2 {
+  animation: walkAcrossReverse 8.8s linear infinite;
+  animation-delay: 2.2s;
+}
+
+.animate-walk-3 {
+  animation: walkAcross 9.5s linear infinite;
+  animation-delay: 4.1s;
+}
+
+.animate-pulse-soft {
+  animation: pulseSoft 2.4s ease-in-out infinite;
+}

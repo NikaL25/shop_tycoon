@@ -3,9 +3,9 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { Bot, Play, Plus, Power, Trash2 } from 'lucide-react'
 import { api, ApiClientError } from '../services/api'
 import { useInvalidateAll, useStores } from '../hooks/useShopData'
-import { Badge, Card, Modal } from '../components/ui'
-import { formatDateTime, formatMoney } from '../components/format'
-import { useToast } from '../components/ToastProvider'
+import { Badge, Card, Modal } from '../components/ui/ui'
+import { formatDateTime, formatMoney } from '../utils/format'
+import { useToast } from '../components/common/ToastProvider'
 
 export function AutomationPage({ selectedStoreId }: { selectedStoreId: number | null }) {
   const { notify } = useToast()

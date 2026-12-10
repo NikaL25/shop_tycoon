@@ -3,9 +3,9 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowUpDown, Plus, Search } from 'lucide-react'
 import { api, ApiClientError } from '../services/api'
 import { useInvalidateAll, useStores, useSuppliers } from '../hooks/useShopData'
-import { Badge, Card, Modal, PaginationBar } from '../components/ui'
-import { formatMoney, getProductEmoji } from '../components/format'
-import { useToast } from '../components/ToastProvider'
+import { Badge, Card, Modal, PaginationBar } from '../components/ui/ui'
+import { formatMoney, getProductEmoji } from '../utils/format'
+import { useToast } from '../components/common/ToastProvider'
 
 const CATEGORIES = ['Beverages', 'Bakery', 'Snacks', 'Fresh Produce', 'Dairy']
 

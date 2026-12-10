@@ -1,5 +1,4 @@
-import React, { useState } from 'react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { useState } from 'react'
 import {
   Activity,
   Bot,
@@ -14,29 +13,18 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
-import { ToastProvider } from '../components/ToastProvider'
-import { useFinanceSummary, useProgression, useStores } from '../hooks/useShopData'
-import { formatMoney } from '../components/format'
-import { DashboardPage } from '../pages/DashboardPage'
-import { StoreWorldPage } from '../pages/StoreWorldPage'
-import { InventoryPage } from '../pages/InventoryPage'
-import { PurchasesPage } from '../pages/PurchasesPage'
-import { SalesPage } from '../pages/SalesPage'
-import { FinancePage } from '../pages/FinancePage'
-import { OperationsPage } from '../pages/OperationsPage'
-import { AutomationPage } from '../pages/AutomationPage'
-import { DemandPage } from '../pages/DemandPage'
-import { ProgressionPage } from '../pages/ProgressionPage'
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 10_000,
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-  },
-})
+import { useFinanceSummary, useProgression, useStores } from '../../hooks/useShopData'
+import { formatMoney } from '../../utils/format'
+import { DashboardPage } from '../../pages/DashboardPage'
+import { StoreWorldPage } from '../../pages/StoreWorldPage'
+import { InventoryPage } from '../../pages/InventoryPage'
+import { PurchasesPage } from '../../pages/PurchasesPage'
+import { SalesPage } from '../../pages/SalesPage'
+import { FinancePage } from '../../pages/FinancePage'
+import { OperationsPage } from '../../pages/OperationsPage'
+import { AutomationPage } from '../../pages/AutomationPage'
+import { DemandPage } from '../../pages/DemandPage'
+import { ProgressionPage } from '../../pages/ProgressionPage'
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -51,7 +39,7 @@ const NAV_ITEMS = [
   { id: 'progression', label: 'Growth', icon: Rocket },
 ]
 
-function AppShell() {
+export function AppLayout() {
   const initialPage = (() => {
     const param = new URLSearchParams(window.location.search).get('page')
     return param && NAV_ITEMS.some((i) => i.id === param) ? param : 'dashboard'
@@ -208,7 +196,7 @@ function AppShell() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Top Mobile / Compact Header */}
+        {/* Top Mobile Header */}
         <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-800/80 bg-slate-950/90 px-4 py-3 backdrop-blur-md lg:hidden">
           <div className="flex items-center gap-2.5">
             <button
@@ -252,15 +240,5 @@ function AppShell() {
         </main>
       </div>
     </div>
-  )
-}
-
-export default function App() {
-  return (
-    <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <AppShell />
-      </ToastProvider>
-    </QueryClientProvider>
   )
 }

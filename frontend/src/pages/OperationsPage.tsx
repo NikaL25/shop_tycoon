@@ -3,13 +3,13 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowUpDown, Eye, Search } from 'lucide-react'
 import { api } from '../services/api'
 import type { Operation } from '../types/api'
-import { Badge, Card, Modal, PaginationBar } from '../components/ui'
+import { Badge, Card, Modal, PaginationBar } from '../components/ui/ui'
 import {
   formatDateTime,
   formatMoney,
   formatOperationType,
   formatSignedMoney,
-} from '../components/format'
+} from '../utils/format'
 
 export function OperationsPage({ selectedStoreId }: { selectedStoreId: number | null }) {
   const [search, setSearch] = useState('')

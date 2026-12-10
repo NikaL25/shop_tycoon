@@ -3,9 +3,9 @@ import { useQuery } from '@tanstack/react-query'
 import { AlertCircle, Minus, Plus, Search, ShoppingCart, Trash2, Truck } from 'lucide-react'
 import { api, ApiClientError } from '../services/api'
 import { useCreatePurchase, useStores, useSuppliers } from '../hooks/useShopData'
-import { Badge, Card, ConfirmDialog } from '../components/ui'
-import { formatMoney, getProductEmoji } from '../components/format'
-import { useToast } from '../components/ToastProvider'
+import { Badge, Card, ConfirmDialog } from '../components/ui/ui'
+import { formatMoney, getProductEmoji } from '../utils/format'
+import { useToast } from '../components/common/ToastProvider'
 
 export function PurchasesPage({ selectedStoreId }: { selectedStoreId: number | null }) {
   const { notify } = useToast()

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { AlertTriangle, ArrowRight, Package, ShoppingCart, Sparkles, Store as StoreIcon, Users } from 'lucide-react'
-import type { InventoryItem, Store } from '../types/api'
-import { formatMoney, formatStoreType, getProductEmoji } from './format'
+import type { InventoryItem, Store } from '../../types/api'
+import { formatMoney, formatStoreType, getProductEmoji } from '../../utils/format'
 
 interface StoreWorldCanvasProps {
   store: Store | undefined

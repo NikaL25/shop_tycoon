@@ -30,9 +30,9 @@ import {
   useReconciliation,
   useStores,
 } from '../hooks/useShopData'
-import { Badge, Card, KpiCard, Modal } from '../components/ui'
-import { formatDateTime, formatMoney } from '../components/format'
-import { useToast } from '../components/ToastProvider'
+import { Badge, Card, KpiCard, Modal } from '../components/ui/ui'
+import { formatDateTime, formatMoney } from '../utils/format'
+import { useToast } from '../components/common/ToastProvider'
 
 export function FinancePage({ selectedStoreId }: { selectedStoreId: number | null }) {
   const { notify } = useToast()
