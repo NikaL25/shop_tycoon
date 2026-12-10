@@ -205,18 +205,17 @@ def test_search_filter_sort_and_pagination(client: TestClient):
     assert ops["items"][0]["operation_type"] == "purchase"
 
 
-def test_data_persistence_across_restart(tmp_path: Path):
-    db_file = tmp_path / "persist_test.db"
-    url = f"sqlite:///{db_file.as_posix()}"
-
-    # Session 1: seed and execute a sale
-    eng1 = create_db_engine(url)
-    Base.metadata.create_all(bind=eng1)
-    S1 = sessionmaker(bind=eng1, autocommit=False, autoflush=False, expire_on_commit=False)
+def test_data_persistence_across_restart(test_db_url: str, pg_engine):
+    from tests.conftest import truncate_all_tables
     from app.database.seed import seed_initial_data
     from app.schemas.operations import LineItemInput
     from app.services.sales_service import SalesService
 
+    truncate_all_tables(pg_engine)
+
+    # Engine 1: seed and execute a sale, then dispose engine (simulating server shutdown)
+    eng1 = create_db_engine(test_db_url)
+    S1 = sessionmaker(bind=eng1, autocommit=False, autoflush=False, expire_on_commit=False)
     with S1() as db1:
         store = seed_initial_data(db1)
         coffee = db1.scalar(select(Product).where(Product.name == "Artisan Coffee"))
@@ -227,8 +226,8 @@ def test_data_persistence_across_restart(tmp_path: Path):
         )
     eng1.dispose()
 
-    # Session 2 (simulating full app restart): new engine & session read persisted rows
-    eng2 = create_db_engine(url)
+    # Engine 2 (simulating full app restart): new PostgreSQL connection reads persisted rows
+    eng2 = create_db_engine(test_db_url)
     S2 = sessionmaker(bind=eng2, autocommit=False, autoflush=False, expire_on_commit=False)
     with S2() as db2:
         stores = db2.scalars(select(Store)).all()
@@ -244,6 +243,26 @@ def test_data_persistence_across_restart(tmp_path: Path):
         sales = db2.scalars(select(Operation).where(Operation.operation_type == "sale")).all()
         assert len(sales) == 1
     eng2.dispose()
+
+
+def test_postgres_url_validation_and_neon_ssl():
+    import pytest
+    from app.core.config import mask_database_url, normalize_postgres_url
+
+    # SQLite must be rejected explicitly (no silent fallback)
+    with pytest.raises(ValueError, match="PostgreSQL, not SQLite"):
+        normalize_postgres_url("sqlite:///./shop_tycoon.db")
+
+    # Standard Neon URL gets normalized to psycopg 3 + sslmode=require
+    neon_raw = "postgresql://neondb_owner:secret123@ep-cool-river-12345-pooler.us-east-2.aws.neon.tech/neondb"
+    normalized = normalize_postgres_url(neon_raw)
+    assert normalized.startswith("postgresql+psycopg://")
+    assert "sslmode=require" in normalized
+
+    # Password is always masked for logs
+    masked = mask_database_url(normalized)
+    assert "secret123" not in masked
+    assert "***" in masked
 
 
 def test_operating_expense_reduces_net_profit_and_cash(client: TestClient):

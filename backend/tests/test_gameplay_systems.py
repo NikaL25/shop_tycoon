@@ -11,12 +11,13 @@ from app.services.finance_service import FinanceService
 from app.services.simulation_service import SimulationService
 
 
-def test_simulation_is_reproducible_with_same_seed(tmp_path: Path):
-    def run_isolated(name: str, seed: int):
-        eng = create_db_engine(f"sqlite:///{(tmp_path / name).as_posix()}")
-        Base.metadata.create_all(bind=eng)
+def test_simulation_is_reproducible_with_same_seed(pg_engine):
+    from tests.conftest import truncate_all_tables
+
+    def run_isolated(seed: int):
+        truncate_all_tables(pg_engine)
         SessionMaker = sessionmaker(
-            bind=eng, autocommit=False, autoflush=False, expire_on_commit=False
+            bind=pg_engine, autocommit=False, autoflush=False, expire_on_commit=False
         )
         with SessionMaker() as db:
             seed_initial_data(db)
@@ -24,11 +25,10 @@ def test_simulation_is_reproducible_with_same_seed(tmp_path: Path):
             summary = FinanceService.get_summary(db)
             recon = FinanceService.reconcile(db)
             assert recon.is_balanced is True
-        eng.dispose()
         return sim, summary
 
-    sim_a, sum_a = run_isolated("run_a.db", seed=4242)
-    sim_b, sum_b = run_isolated("run_b.db", seed=4242)
+    sim_a, sum_a = run_isolated(seed=4242)
+    sim_b, sum_b = run_isolated(seed=4242)
 
     assert sim_a.total_customers == sim_b.total_customers
     assert sim_a.total_successful_sales == sim_b.total_successful_sales
