@@ -1,6 +1,6 @@
 # Shop Tycoon — From Stall to Retail Chain
 
-Full-stack retail management simulator built with **Python 3.12+ / FastAPI / SQLAlchemy 2.x / PostgreSQL 16 (`psycopg 3`) / Alembic** on the backend and a classic **Vite + React 18 + TypeScript + Tailwind CSS + TanStack Query + Recharts** architecture on the frontend.
+Full-stack retail management simulator built with **Python 3.12+ / Async FastAPI / Async SQLAlchemy 2.x / PostgreSQL 16 (`psycopg 3`) / Alembic** on the backend and a classic **Vite + React 18 + TypeScript + React Router DOM + Tailwind CSS + TanStack Query + Recharts** architecture on the frontend.
 
 Supports **Docker Compose PostgreSQL 16** for local development and **Neon Cloud PostgreSQL** (with SSL and pooled/direct endpoints) via a single `DATABASE_URL` environment configuration.
 
@@ -16,7 +16,11 @@ Supports **Docker Compose PostgreSQL 16** for local development and **Neon Cloud
   - Purchasing inventory moves cash into Inventory Value (asset swap, not an immediate loss); **Cost of Goods Sold (COGS)** is recorded only when items are sold using immutable historical `unit_cost_snapshot` values.
   - **Owner Withdrawals** are tracked as a separate ledger transaction and never reduce Net Profit.
   - **6-Point Live Financial Reconciliation Audit** verifies Initial Capital, Cash Ledger Sum, Sales Revenue vs Line Items, COGS Integrity, Zero Negative Stock, and the Accounting Equation (`Cash + Inventory = Initial Capital + Net Profit - Owner Withdrawals`).
-- **Atomic Purchases & Sales:** Multi-item purchases and sales run inside PostgreSQL transactions. Insufficient funds abort purchases cleanly; insufficient stock on any single item aborts the entire sale with zero partial mutations.
+- **Multi-User Authentication & Strict Data Isolation:**
+  - Registration (`POST /api/v1/auth/register`), Login, Refresh Token Rotation with reuse detection, Logout, and Session check (`/api/v1/auth/me`).
+  - Argon2 password hashing (`pwdlib[argon2]`), signed JWT access & refresh tokens (`PyJWT`) stored in `HttpOnly` cookies with Double-Submit Cookie CSRF protection (`csrf_token` + `X-CSRF-Token`) plus HTTP Bearer support in Swagger `/docs`.
+  - Every new account atomically receives its own isolated `BusinessState`, `Sunrise Corner Stall`, `\$1,500.00` starting capital, and starter inventory. Users can never read or mutate another user's stores, operations, products, or rules.
+- **Atomic Purchases & Sales with Pessimistic Row Locking (`SELECT ... FOR UPDATE`):** Multi-item purchases and sales run inside async PostgreSQL transactions. `SalesService.execute_sale` locks `Inventory` rows ordered by `product_id ASC` (`with_for_update()`) to prevent race conditions and deadlocks, aborting the entire sale with `409 Conflict` on shortage; `PurchaseService` and `FinanceService` lock the store row to serialize cash checks.
 - **Reproducible Game Day Simulation:** Seed-based customer traffic generator routing every simulated purchase through `SalesService` and charging daily store operating costs safely.
 - **Auto-Reorder Automation:** Configurable low-stock rules (`stock < minimum_quantity → reorder_quantity`) that execute real purchases through `PurchaseService`, guard against duplicate triggers, and log `EXECUTED` / `FAILED` outcomes with exact failure reasons.
 - **Transparent Demand Adaptation:** Exponential smoothing (`D_new = alpha * A + (1 - alpha) * D_old`, default `alpha = 0.30`) persisted in PostgreSQL with full history and non-destructive reset to baseline. Historical sales are never altered.
@@ -46,9 +50,9 @@ Supports **Docker Compose PostgreSQL 16** for local development and **Neon Cloud
 
 ## Tech Stack
 
-- **Backend:** Python 3.12+, FastAPI, SQLAlchemy 2.x, `psycopg 3` (`psycopg[binary]`), Pydantic v2, Alembic, Pytest, `Decimal`
+- **Backend:** Python 3.12+, Async FastAPI, Async SQLAlchemy 2.x (`create_async_engine`, `AsyncSession`), `psycopg 3` (`psycopg[binary]`), `pwdlib[argon2]`, `PyJWT`, Pydantic v2, Async Alembic (`run_sync`), Pytest + `pytest-asyncio`, `Decimal`
 - **Database:** PostgreSQL 16 (Docker locally + Neon Cloud PostgreSQL ready)
-- **Frontend:** React 18, TypeScript 5, Vite 6, Tailwind CSS v4, TanStack Query v5, Recharts, Lucide React
+- **Frontend:** React 18, TypeScript 5, React Router DOM v6, Vite 6, Tailwind CSS v4, TanStack Query v5 (targeted query invalidation), Recharts, Lucide React
 - **Infrastructure:** Docker Compose (persistent named volume `shop_tycoon_pgdata`, healthchecks)
 - **API Docs:** Built-in Swagger UI (`/docs`) and OpenAPI 3.1 (`/openapi.json`)
 
@@ -67,41 +71,47 @@ frontend/
 ├── vite.config.ts
 └── src/
     ├── main.tsx                    # React root entry point (mounts <App /> into #root)
-    ├── App.tsx                     # Root composition (QueryClientProvider, ToastProvider, AppLayout)
+    ├── App.tsx                     # Root composition (QueryClientProvider, ToastProvider, BrowserRouter, AuthProvider, Routes)
     ├── App.css                     # App-level animations
     ├── index.css                   # Tailwind CSS v4 & base styles
     ├── vite-env.d.ts               # Vite environment typings
     ├── components/
+    │   ├── auth/AuthProvider.tsx   # Session state, login/register/logout + cache clearing
+    │   ├── auth/ProtectedRoute.tsx # Auth guard redirecting unauthenticated visitors to /login
     │   ├── common/ToastProvider.tsx
-    │   ├── layout/AppLayout.tsx
+    │   ├── layout/AppLayout.tsx    # NavLink sidebar, store scope selector, <Outlet />
     │   ├── store/StoreWorldCanvas.tsx
     │   └── ui/ui.tsx
-    ├── pages/                      # 10 feature pages
-    ├── hooks/useShopData.ts        # TanStack Query hooks
-    ├── services/api.ts             # Typed REST API client (never talks to DB directly)
+    ├── pages/                      # 12 pages (Login, Register + 10 protected gameplay pages)
+    ├── hooks/queryKeys.ts          # Centralized TanStack Query key registry
+    ├── hooks/useShopData.ts        # Targeted TanStack Query hooks & mutations
+    ├── services/api.ts             # Cookie+CSRF REST API client with silent 401 token refresh
     ├── types/api.ts                # Shared API contracts
     └── utils/format.ts             # Currency, date, and label formatters
 ```
 
-### Backend (FastAPI + SQLAlchemy 2.x + PostgreSQL)
+### Backend (Async FastAPI + SQLAlchemy 2.x + PostgreSQL)
 ```text
 backend/
 ├── alembic.ini
-├── alembic/                        # PostgreSQL schema migrations
+├── alembic/                        # Async PostgreSQL schema migrations (run_sync)
 ├── Dockerfile
+├── pytest.ini                      # pytest-asyncio auto configuration
 ├── requirements.txt
+├── run.py                          # Cross-platform Uvicorn runner (SelectorEventLoop on Windows)
 ├── .env.example
 ├── scripts/
+│   ├── claim_legacy_data.py        # Admin script to assign pre-auth legacy rows to a user
 │   └── migrate_sqlite_to_postgres.py
-├── tests/                          # Pytest suite running against PostgreSQL (shop_tycoon_test)
+├── tests/                          # Async Pytest suite (auth, isolation, concurrency & commerce)
 └── app/
-    ├── main.py                     # FastAPI app + startup DB/schema verification
-    ├── api/                        # Versioned REST routers (/api/v1/*)
-    ├── core/                       # Env config (Docker & Neon), Decimal utils, error handlers
-    ├── database/                   # PostgreSQL SQLAlchemy Engine, SessionLocal, seed
-    ├── models/                     # 13 SQLAlchemy 2.x ORM models
+    ├── main.py                     # Async FastAPI app + lifespan DB/schema checks + engine disposal
+    ├── api/                        # Versioned async REST routers (/api/v1/*) + auth deps
+    ├── core/                       # Env config (Docker/Neon/JWT), Argon2/JWT security, Decimal utils, errors
+    ├── database/                   # AsyncEngine, AsyncSessionLocal, get_db, global/per-user seed
+    ├── models/                     # 15 SQLAlchemy 2.x ORM models (incl. User & RefreshToken)
     ├── schemas/                    # Pydantic v2 request/response schemas
-    └── services/                   # Business logic services
+    └── services/                   # Async business logic services with SELECT FOR UPDATE locking
 ```
 
 ---
@@ -144,8 +154,10 @@ docker compose down
 ```powershell
 cd backend
 copy .env.example .env
-# Edit backend/.env so DATABASE_URL matches your Docker credentials/port:
+# Edit backend/.env so DATABASE_URL matches your Docker credentials/port
+# and set a strong JWT_SECRET_KEY (at least 16 characters, never commit real secrets):
 # DATABASE_URL=postgresql+psycopg://shop_user:shop_password@localhost:5432/shop_tycoon
+# JWT_SECRET_KEY=replace-with-a-long-random-secret-at-least-32-chars
 
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1        # macOS/Linux: source .venv/bin/activate
@@ -159,38 +171,50 @@ cd backend
 alembic upgrade head
 ```
 
-### 4. (Optional) Migrate Existing SQLite Data to PostgreSQL
+### 4. (Optional) Claim Pre-Auth Legacy Data or Migrate SQLite
 
-If you have existing data in `backend/shop_tycoon.db`:
+If you have existing pre-auth rows in PostgreSQL (`owner_id IS NULL`) from an earlier single-tenant database, the Alembic migration preserves them untouched without assigning them to a random user. After registering your account, you can safely inspect and assign those legacy rows via the admin CLI script:
 
 ```powershell
 cd backend
-# Step 1: Dry-run validation (reads SQLite read-only, writes nothing)
-python scripts/migrate_sqlite_to_postgres.py --dry-run
+# Dry run first (writes nothing)
+python scripts/claim_legacy_data.py --email your@email.com --dry-run
 
-# Step 2: Execute transactional migration + sequence sync + verification report
+# Assign legacy rows atomically to your registered account
+python scripts/claim_legacy_data.py --email your@email.com
+```
+
+If you are migrating directly from a legacy `backend/shop_tycoon.db` SQLite file:
+
+```powershell
+cd backend
+python scripts/migrate_sqlite_to_postgres.py --dry-run
 python scripts/migrate_sqlite_to_postgres.py
 ```
 
-The script preserves exact primary keys, foreign keys, `Decimal` values, UTC timestamps, synchronizes PostgreSQL sequences, refuses duplicate imports, and generates [`docs/DATABASE_MIGRATION_REPORT.md`](docs/DATABASE_MIGRATION_REPORT.md).
+The migration script preserves exact primary keys, foreign keys, `Decimal` values, UTC timestamps, synchronizes PostgreSQL sequences, refuses duplicate imports, and generates [`docs/DATABASE_MIGRATION_REPORT.md`](docs/DATABASE_MIGRATION_REPORT.md).
 
 ### 5. Start Backend & Frontend
 
-**Terminal 1 — Backend:**
+**Terminal 1 — Async Backend:**
 ```powershell
 cd backend
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+# Recommended on Windows (automatically configures SelectorEventLoop required by async psycopg 3):
+python run.py --host 127.0.0.1 --port 8000 --reload
+
+# On macOS / Linux / Docker:
+# uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 - API: `http://127.0.0.1:8000/api/v1`
-- Swagger UI: `http://127.0.0.1:8000/docs`
+- Swagger UI: `http://127.0.0.1:8000/docs` (use `POST /api/v1/auth/register` or `/login`, then click **Authorize** with the returned `access_token`)
 
-**Terminal 2 — Frontend:**
+**Terminal 2 — Frontend (React Router DOM):**
 ```powershell
 cd frontend
 npm install
 npm run dev
 ```
-- Web App: `http://127.0.0.1:5173`
+- Web App: `http://127.0.0.1:5173` (redirects to `/login` when signed out; register at `/register` to bootstrap your starter store automatically)
 
 ---
 
@@ -247,6 +271,8 @@ npm run build
 | `Unable to connect to PostgreSQL...` at startup | Docker PostgreSQL container is stopped or `.env` is missing. | Run `docker compose up -d db` and verify `docker compose ps` shows `(healthy)`. |
 | `PostgreSQL schema is missing required tables` | Alembic migrations have not been applied yet. | Run `cd backend && alembic upgrade head`. |
 | `DATABASE_URL must point to PostgreSQL, not SQLite` | `backend/.env` still contains a `sqlite://` URL. | Replace `DATABASE_URL` with your PostgreSQL connection string from `backend/.env.example`. |
+| `Psycopg cannot use the 'ProactorEventLoop' to run in async mode` on Windows | Running `uvicorn` CLI directly on Windows uses Python's default `ProactorEventLoop`, which is unsupported by async `psycopg 3`. | Start the server with `python run.py` (or pass `--loop app.core.loop:selector_loop_factory` to `uvicorn`). |
+| `403 Forbidden` with CSRF message on `POST`/`PATCH`/`DELETE` | Cookie-authenticated mutating requests require the `X-CSRF-Token` header matching the `csrf_token` cookie. | Use the built-in frontend `api.ts` client (sends `X-CSRF-Token` automatically) or authenticate with an `Authorization: Bearer <token>` header in Swagger/API tools. |
 | Neon migration fails with prepared statement or `search_path` error | Alembic ran through Neon's `-pooler` endpoint instead of the direct endpoint. | Set `DATABASE_URL_UNPOOLED` to Neon's direct (non-`-pooler`) connection string in `backend/.env`. |
 
 ---

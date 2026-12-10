@@ -3,8 +3,8 @@
 ## 1. Architectural Overview
 
 Shop Tycoon uses a clean **layered Full-stack architecture**:
-- **Frontend (`frontend/`):** Classic Vite + React 18 + TypeScript SPA (`index.html` → `src/main.tsx` → `src/App.tsx` → `components/layout/AppLayout.tsx`). Communicates strictly over HTTP REST JSON via `src/services/api.ts` and TanStack Query — **never connects directly to PostgreSQL**.
-- **Backend (`backend/`):** FastAPI routers, Pydantic v2 validation, stateless domain Services, SQLAlchemy 2.x ORM (`psycopg 3`), and Alembic schema migrations.
+- **Frontend (`frontend/`):** Classic Vite + React 18 + TypeScript SPA (`index.html` → `src/main.tsx` → `src/App.tsx` → `BrowserRouter` → `AuthProvider` → `ProtectedRoute` → `AppLayout`). Uses **React Router DOM** URL routing (`/login`, `/register`, `/dashboard`, `/stores`, `/stores/:storeId`, `/inventory`, `/purchases`, `/sales`, `/finance`, `/operations`, `/automation`, `/demand`, `/growth`) and **targeted TanStack Query invalidation** via centralized `src/hooks/queryKeys.ts`. Communicates strictly over HTTP REST JSON with `credentials: 'include'` and Double-Submit CSRF headers — **never connects directly to PostgreSQL**.
+- **Backend (`backend/`):** Fully **async FastAPI** routers, JWT + HttpOnly cookie + CSRF authentication (`get_current_user`), Pydantic v2 validation, stateless async domain Services with **PostgreSQL `SELECT ... FOR UPDATE` pessimistic row locking**, async SQLAlchemy 2.x (`create_async_engine`, `AsyncSession`, `psycopg 3`), and async Alembic migrations (`run_sync`).
 - **Database:** **PostgreSQL 16** running either locally in **Docker** (with persistent volume `shop_tycoon_pgdata`) or in the cloud via **Neon PostgreSQL** (pooled `DATABASE_URL` for runtime queries, direct `DATABASE_URL_UNPOOLED` for Alembic migrations).
 
 ```mermaid
@@ -46,21 +46,21 @@ sequenceDiagram
     participant Svc as Domain Service
     participant PG as PostgreSQL 16 (SQLAlchemy + psycopg)
 
-    UI->>API: HTTP Request (JSON via Vite Proxy or VITE_API_BASE_URL)
-    API->>API: Validate payload via Pydantic v2
-    API->>Svc: Call service with injected SQLAlchemy Session
-    Svc->>PG: Begin atomic transaction / SAVEPOINT
-    Svc->>PG: Validate state (cash balance / stock quantity)
+    UI->>API: HTTP Request (HttpOnly JWT Cookie + X-CSRF-Token / Bearer)
+    API->>API: Authenticate via get_current_user & validate Pydantic v2 payload
+    API->>Svc: Call async service with injected AsyncSession & owner_id
+    Svc->>PG: Begin atomic transaction + SELECT ... FOR UPDATE (ordered by product_id ASC)
+    Svc->>PG: Verify store ownership & live stock / cash balance under lock
     alt Validation fails
-        Svc-->>API: Raise DomainError (400 / 409)
+        Svc-->>API: Raise DomainError (400 / 401 / 403 / 404 / 409)
         API-->>UI: Clean JSON error {code, message, details}
         UI->>UI: Display Toast notification
     else Validation succeeds
         Svc->>PG: Insert Operation + Items + FinanceTransaction + Update Inventory
-        Svc->>PG: Commit transaction
+        Svc->>PG: await db.commit()
         Svc-->>API: Return typed response
         API-->>UI: 200 / 201 JSON
-        UI->>UI: Invalidate TanStack Query cache
+        UI->>UI: Targeted TanStack Query invalidation (only affected queryKeys)
     end
 ```
 
@@ -87,9 +87,10 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Req["Sale Request (store, items)"] --> CheckStore["Verify active store & products"]
-    CheckStore --> CheckStock{"All items have sufficient stock?"}
-    CheckStock -- No --> Err["Abort Entire Sale & Return 400 Insufficient Stock"]
+    Req["Sale Request (store, items)"] --> CheckStore["Verify store owned by current_user"]
+    CheckStore --> LockInv["SELECT Inventory ... ORDER BY product_id ASC FOR UPDATE"]
+    LockInv --> CheckStock{"All locked items have sufficient stock?"}
+    CheckStock -- No --> Err["Rollback & Return 409 Conflict (INSUFFICIENT_STOCK)"]
     CheckStock -- Yes --> Calc["Calculate revenue & COGS snapshot (Decimal)"]
     Calc --> CreateOp["Create Operation (type=sale)"]
     CreateOp --> DecInv["Decrease Inventory quantities"]
@@ -119,21 +120,22 @@ flowchart TD
 ## 6. Module Structure
 
 ### Backend (`backend/app/`)
-- `core/` — Environment configuration (`config.py` with PostgreSQL/Neon URL validation, SSL enforcement, password masking), `Decimal` helpers (`decimal_utils.py`), centralized error handlers (`exceptions.py`).
-- `database/` — PostgreSQL SQLAlchemy 2.x engine with `pool_pre_ping=True` (`session.py`), startup connectivity/migration guards, and idempotent empty-DB seed (`seed.py`).
-- `models/` — 13 relational ORM models with native PostgreSQL constraints & indexes.
-- `schemas/` — Pydantic v2 request/response schemas.
-- `services/` — Domain business services (no SQLite dependencies).
-- `api/` — Versioned REST routers (`/api/v1/*`).
+- `core/` — Environment configuration (`config.py` with PostgreSQL/Neon/JWT settings), Argon2 + JWT + cookie helpers (`security.py`), Windows `SelectorEventLoop` factory (`loop.py`), `Decimal` helpers (`decimal_utils.py`), centralized error handlers (`exceptions.py`).
+- `database/` — Async SQLAlchemy 2.x engine (`create_async_engine`, `AsyncSessionLocal`, `get_db`, `dispose_engine`) with `pool_pre_ping=True`, startup connectivity/migration guards (`run_sync`), and async global/per-user seed (`seed.py`).
+- `models/` — 15 relational ORM models (including `User` and `RefreshToken`) with multi-tenant `owner_id` scoping and native PostgreSQL constraints & indexes.
+- `schemas/` — Pydantic v2 request/response schemas (including `auth.py`).
+- `services/` — Fully async domain business services (`AuthService`, `PurchaseService`, `SalesService`, `FinanceService`, `StoreService`, `ProductService`, `InventoryService`, `OperationService`, `SimulationService`, `AutomationService`, `DemandAdaptationService`, `ProgressionService`) with `SELECT ... FOR UPDATE` row locking.
+- `api/` — Versioned async REST routers (`/api/v1/auth/*` + protected business routers) and `get_current_user` / CSRF dependencies (`deps.py`).
 
 ### Frontend (`frontend/src/`)
 - `main.tsx` — React 18 entry point (`createRoot`), checks `#root`, loads `index.css` & `App.css`, mounts `<App />`.
-- `App.tsx` — Root component composing `QueryClientProvider`, `ToastProvider`, and `AppLayout`.
-- `components/layout/AppLayout.tsx` — Navigation sidebar, mobile drawer, store scope selector, and page host.
+- `App.tsx` — Root component composing `QueryClientProvider`, `ToastProvider`, `BrowserRouter`, `AuthProvider`, `ProtectedRoute`, and all declarative `<Routes>`.
+- `components/auth/` — `AuthProvider.tsx` (session bootstrap via `/auth/me`, login/register/logout with full React Query cache clearing) and `ProtectedRoute.tsx`.
+- `components/layout/AppLayout.tsx` — `NavLink` navigation sidebar, mobile drawer, user sign-out control, store scope selector, and `<Outlet />`.
 - `components/common/ToastProvider.tsx` — Global toast notification context.
 - `components/ui/ui.tsx` — Reusable `Card`, `KpiCard`, `Badge`, `Modal`, `ConfirmDialog`, `PaginationBar`.
 - `components/store/StoreWorldCanvas.tsx` — Interactive evolving isometric SVG store world.
-- `pages/` — 10 screen components.
-- `hooks/useShopData.ts` — TanStack Query hooks.
-- `services/api.ts` — Typed REST client configurable via `VITE_API_BASE_URL`.
+- `pages/` — 12 screen components (`LoginPage`, `RegisterPage` + 10 protected gameplay pages; `StoreWorldPage` supports `/stores/:storeId` via `useParams`).
+- `hooks/queryKeys.ts` & `hooks/useShopData.ts` — Centralized query key factory and targeted per-mutation TanStack Query invalidation.
+- `services/api.ts` — Typed REST client with `credentials: 'include'`, `X-CSRF-Token` header attachment, and transparent single-retry refresh on `401`.
 - `types/api.ts` & `utils/format.ts` — Shared TypeScript types and pure formatting utilities.

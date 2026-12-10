@@ -2,7 +2,7 @@
 
 ## 1. Engine & Deployment Model
 
-Shop Tycoon runs on **PostgreSQL 16** via **SQLAlchemy 2.x** and **psycopg 3** (`postgresql+psycopg://`), with schema lifecycle managed strictly through **Alembic** (`alembic upgrade head`).
+Shop Tycoon runs on **PostgreSQL 16** via **Async SQLAlchemy 2.x** (`create_async_engine`, `AsyncSession`) and **async psycopg 3** (`postgresql+psycopg://`), with schema lifecycle managed strictly through **async Alembic** (`connection.run_sync` via `alembic upgrade head`).
 
 - **Local Development:** PostgreSQL 16 Alpine container managed by `docker-compose.yml` with persistent named Docker volume `shop_tycoon_pgdata` (survives container restarts and `docker compose down`).
 - **Cloud Deployment (Neon):** Serverless Lakebase PostgreSQL with TLS (`sslmode=require`), automatic connection health checks (`pool_pre_ping=True`) for scale-to-zero resilience, pooled endpoint (`DATABASE_URL` with `-pooler`) for runtime queries, and direct endpoint (`DATABASE_URL_UNPOOLED`) for Alembic migrations and bulk data migration.
@@ -14,6 +14,12 @@ Shop Tycoon runs on **PostgreSQL 16** via **SQLAlchemy 2.x** and **psycopg 3** (
 
 ```mermaid
 erDiagram
+    USERS ||--o{ REFRESH_TOKENS : issues
+    USERS ||--|| BUSINESS_STATE : owns
+    USERS ||--o{ STORES : owns
+    USERS ||--o{ GAME_DAYS : simulates
+    USERS ||--o{ PRODUCTS : creates_custom
+
     STORES ||--o{ INVENTORIES : holds
     STORES ||--o{ OPERATIONS : records
     STORES ||--o{ FINANCE_TRANSACTIONS : tracks
@@ -38,8 +44,27 @@ erDiagram
 
     AUTOMATION_RULES ||--o{ AUTOMATION_LOGS : emits
 
+    USERS {
+        serial id PK
+        varchar email UK
+        varchar hashed_password
+        boolean is_active
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    REFRESH_TOKENS {
+        serial id PK
+        int user_id FK
+        varchar token_hash UK
+        timestamptz expires_at
+        timestamptz revoked_at
+        timestamptz created_at
+    }
+
     STORES {
         serial id PK
+        int owner_id FK
         varchar name
         varchar store_type
         int level
