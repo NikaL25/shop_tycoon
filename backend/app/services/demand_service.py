@@ -1,8 +1,9 @@
-"""DemandAdaptationService: transparent exponential smoothing demand forecasting."""
+"""Async DemandAdaptationService: per-user exponential smoothing demand forecasting."""
 
 from decimal import Decimal
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
 from app.core.config import settings
 from app.core.decimal_utils import ZERO, to_demand, to_money
@@ -14,6 +15,7 @@ from app.models import (
     GameDay,
     Operation,
     OperationItem,
+    Store,
 )
 from app.schemas.gameplay import (
     DemandAdaptResponse,
@@ -21,14 +23,14 @@ from app.schemas.gameplay import (
     DemandProfileResponse,
     DemandResetResponse,
 )
+from app.services.finance_service import FinanceService
 
 
 class DemandAdaptationService:
     """
     Adapts product demand forecasts using Exponential Smoothing:
         D_new = alpha * A + (1 - alpha) * D_old
-    This is a deterministic statistical smoothing method (not an AI/ML model).
-    Past sales and operations are never modified.
+    Strictly isolated per user; past sales and operations are never modified.
     """
 
     ALGORITHM_EXPLANATION = (
@@ -78,65 +80,82 @@ class DemandAdaptationService:
         )
 
     @classmethod
-    def list_profiles(
-        cls, db: Session, store_id: int | None = None
+    async def list_profiles(
+        cls, db: AsyncSession, *, owner_id: int, store_id: int | None = None
     ) -> list[DemandProfileResponse]:
-        stmt = select(DemandProfile).options(
-            joinedload(DemandProfile.store),
-            joinedload(DemandProfile.product),
+        if store_id is not None:
+            await FinanceService._assert_user_store(db, owner_id=owner_id, store_id=store_id)
+
+        stmt = (
+            select(DemandProfile)
+            .join(Store, DemandProfile.store_id == Store.id)
+            .options(joinedload(DemandProfile.store), joinedload(DemandProfile.product))
+            .where(Store.owner_id == owner_id)
         )
         if store_id is not None:
             stmt = stmt.where(DemandProfile.store_id == store_id)
         rows = (
-            db.scalars(
+            await db.scalars(
                 stmt.order_by(DemandProfile.store_id.asc(), DemandProfile.product_id.asc())
             )
-            .unique()
-            .all()
-        )
+        ).unique().all()
         return [cls._profile_to_response(p) for p in rows]
 
     @classmethod
-    def list_logs(
-        cls, db: Session, store_id: int | None = None, limit: int = 60
+    async def list_logs(
+        cls, db: AsyncSession, *, owner_id: int, store_id: int | None = None, limit: int = 60
     ) -> list[DemandAdaptationLogResponse]:
-        stmt = select(DemandAdaptationLog).options(
-            joinedload(DemandAdaptationLog.store),
-            joinedload(DemandAdaptationLog.product),
+        if store_id is not None:
+            await FinanceService._assert_user_store(db, owner_id=owner_id, store_id=store_id)
+
+        stmt = (
+            select(DemandAdaptationLog)
+            .join(Store, DemandAdaptationLog.store_id == Store.id)
+            .options(
+                joinedload(DemandAdaptationLog.store),
+                joinedload(DemandAdaptationLog.product),
+            )
+            .where(Store.owner_id == owner_id)
         )
         if store_id is not None:
             stmt = stmt.where(DemandAdaptationLog.store_id == store_id)
         rows = (
-            db.scalars(
+            await db.scalars(
                 stmt.order_by(
                     DemandAdaptationLog.created_at.desc(),
                     DemandAdaptationLog.id.desc(),
                 ).limit(limit)
             )
-            .unique()
-            .all()
-        )
+        ).unique().all()
         return [cls._log_to_response(l) for l in rows]
 
     @classmethod
-    def adapt_demand(
+    async def adapt_demand(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
+        owner_id: int,
         store_id: int | None = None,
         alpha: Decimal | None = None,
         lookback_days: int = 5,
     ) -> DemandAdaptResponse:
-        recent_days = db.scalars(
-            select(GameDay)
-            .order_by(GameDay.day_number.desc())
-            .limit(lookback_days)
+        if store_id is not None:
+            await FinanceService._assert_user_store(db, owner_id=owner_id, store_id=store_id)
+
+        recent_days = (
+            await db.scalars(
+                select(GameDay)
+                .where(GameDay.owner_id == owner_id)
+                .order_by(GameDay.day_number.desc())
+                .limit(lookback_days)
+            )
         ).all()
 
-        # Allow adapting after simulated days OR after manual sales exist
         has_any_sales = (
-            db.scalar(
-                select(func.count(Operation.id)).where(Operation.operation_type == "sale")
+            await db.scalar(
+                select(func.count(Operation.id))
+                .join(Store, Operation.store_id == Store.id)
+                .where(Store.owner_id == owner_id, Operation.operation_type == "sale")
             )
             or 0
         ) > 0
@@ -149,18 +168,24 @@ class DemandAdaptationService:
         day_ids = [d.id for d in recent_days]
         period_days = len(recent_days) if recent_days else 1
 
-        state = db.get(BusinessState, 1)
+        state = await db.scalar(
+            select(BusinessState).where(BusinessState.owner_id == owner_id)
+        )
         current_day = state.current_day if state else period_days
 
-        alpha_used = to_demand(alpha) if alpha is not None else settings.default_adaptation_alpha
+        alpha_used = (
+            to_demand(alpha) if alpha is not None else settings.default_adaptation_alpha
+        )
 
-        profile_stmt = select(DemandProfile).options(
-            joinedload(DemandProfile.store),
-            joinedload(DemandProfile.product),
+        profile_stmt = (
+            select(DemandProfile)
+            .join(Store, DemandProfile.store_id == Store.id)
+            .options(joinedload(DemandProfile.store), joinedload(DemandProfile.product))
+            .where(Store.owner_id == owner_id)
         )
         if store_id is not None:
             profile_stmt = profile_stmt.where(DemandProfile.store_id == store_id)
-        profiles = db.scalars(profile_stmt).unique().all()
+        profiles = (await db.scalars(profile_stmt)).unique().all()
 
         created_log_ids: list[int] = []
 
@@ -177,11 +202,10 @@ class DemandAdaptationService:
             if day_ids:
                 sold_stmt = sold_stmt.where(Operation.game_day_id.in_(day_ids))
 
-            total_sold = int(db.scalar(sold_stmt) or 0)
+            total_sold = int(await db.scalar(sold_stmt) or 0)
             actual_daily = to_demand(Decimal(total_sold) / Decimal(period_days))
             d_old = to_demand(profile.current_demand)
 
-            # D_new = alpha * A + (1 - alpha) * D_old
             raw_new = (alpha_used * actual_daily) + (
                 (Decimal("1.00") - alpha_used) * d_old
             )
@@ -221,20 +245,22 @@ class DemandAdaptationService:
                 reason=reason,
             )
             db.add(log)
-            db.flush()
+            await db.flush()
             created_log_ids.append(log.id)
 
-        db.commit()
+        await db.commit()
 
         loaded_logs = (
-            db.scalars(
-                select(DemandAdaptationLog)
-                .options(
-                    joinedload(DemandAdaptationLog.store),
-                    joinedload(DemandAdaptationLog.product),
+            (
+                await db.scalars(
+                    select(DemandAdaptationLog)
+                    .options(
+                        joinedload(DemandAdaptationLog.store),
+                        joinedload(DemandAdaptationLog.product),
+                    )
+                    .where(DemandAdaptationLog.id.in_(created_log_ids))
+                    .order_by(DemandAdaptationLog.id.desc())
                 )
-                .where(DemandAdaptationLog.id.in_(created_log_ids))
-                .order_by(DemandAdaptationLog.id.desc())
             )
             .unique()
             .all()
@@ -251,20 +277,28 @@ class DemandAdaptationService:
         )
 
     @classmethod
-    def reset_demand(
+    async def reset_demand(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
+        owner_id: int,
         store_id: int | None = None,
         product_id: int | None = None,
     ) -> DemandResetResponse:
         """Reset forecasts to base_demand without deleting historical sales or adaptation logs."""
-        stmt = select(DemandProfile)
+        if store_id is not None:
+            await FinanceService._assert_user_store(db, owner_id=owner_id, store_id=store_id)
+
+        stmt = (
+            select(DemandProfile)
+            .join(Store, DemandProfile.store_id == Store.id)
+            .where(Store.owner_id == owner_id)
+        )
         if store_id is not None:
             stmt = stmt.where(DemandProfile.store_id == store_id)
         if product_id is not None:
             stmt = stmt.where(DemandProfile.product_id == product_id)
-        profiles = db.scalars(stmt).all()
+        profiles = (await db.scalars(stmt)).all()
 
         for profile in profiles:
             prev = to_demand(profile.current_demand)
@@ -284,7 +318,7 @@ class DemandAdaptationService:
                 )
             )
 
-        db.commit()
+        await db.commit()
         return DemandResetResponse(
             reset_count=len(profiles),
             message=(

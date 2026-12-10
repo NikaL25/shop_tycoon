@@ -1,8 +1,9 @@
-"""Catalog services: StoreService, ProductService, InventoryService, and OperationService."""
+"""Async catalog services with strict per-user data isolation: Store, Product, Inventory, Operation."""
 
 from decimal import Decimal
 from sqlalchemy import asc, desc, func, or_, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
 from app.core.decimal_utils import ZERO, to_demand, to_money
 from app.core.exceptions import AppError, BusinessRuleError, NotFoundError
@@ -34,13 +35,27 @@ LOW_STOCK_THRESHOLD = 8
 
 class StoreService:
     @staticmethod
-    def list_stores(db: Session) -> list[StoreResponse]:
-        stores = db.scalars(select(Store).order_by(Store.id.asc())).all()
+    async def list_stores(db: AsyncSession, *, owner_id: int) -> list[StoreResponse]:
+        stores = (
+            await db.scalars(
+                select(Store)
+                .where(Store.owner_id == owner_id)
+                .order_by(Store.id.asc())
+            )
+        ).all()
         result: list[StoreResponse] = []
         for store in stores:
-            cash = FinanceService.get_cash_balance(db, store.id)
-            inv_val = FinanceService.get_inventory_value(db, store.id)
-            invs = db.scalars(select(Inventory).where(Inventory.store_id == store.id)).all()
+            cash = await FinanceService.get_cash_balance(
+                db, owner_id=owner_id, store_id=store.id
+            )
+            inv_val = await FinanceService.get_inventory_value(
+                db, owner_id=owner_id, store_id=store.id
+            )
+            invs = (
+                await db.scalars(
+                    select(Inventory).where(Inventory.store_id == store.id)
+                )
+            ).all()
             total_units = sum(i.quantity for i in invs)
             low_stock = sum(1 for i in invs if i.quantity < LOW_STOCK_THRESHOLD)
             result.append(
@@ -62,26 +77,38 @@ class StoreService:
         return result
 
     @classmethod
-    def get_store(cls, db: Session, store_id: int) -> StoreResponse:
-        for s in cls.list_stores(db):
+    async def get_store(
+        cls, db: AsyncSession, *, owner_id: int, store_id: int
+    ) -> StoreResponse:
+        for s in await cls.list_stores(db, owner_id=owner_id):
             if s.id == store_id:
                 return s
         raise NotFoundError(f"Store #{store_id} was not found.")
 
     @classmethod
-    def create_store(cls, db: Session, payload: StoreCreate) -> StoreResponse:
-        state = db.get(BusinessState, 1)
+    async def create_store(
+        cls, db: AsyncSession, *, owner_id: int, payload: StoreCreate
+    ) -> StoreResponse:
+        state = await db.scalar(
+            select(BusinessState).where(BusinessState.owner_id == owner_id)
+        )
         if state is None or state.stage != "chain":
             raise BusinessRuleError(
                 "You need to reach the Retail Chain stage (Stage 3) before opening additional stores."
             )
 
-        current_count = int(db.scalar(select(func.count(Store.id))) or 0)
+        current_count = int(
+            await db.scalar(
+                select(func.count(Store.id)).where(Store.owner_id == owner_id)
+            )
+            or 0
+        )
         if current_count >= 5:
             raise BusinessRuleError("Maximum of 5 retail chain stores reached.")
 
         cap = to_money(payload.initial_capital)
         store = Store(
+            owner_id=owner_id,
             name=payload.name.strip(),
             store_type="chain_branch",
             level=3,
@@ -90,9 +117,8 @@ class StoreService:
             daily_operating_cost=Decimal("45.00"),
         )
         db.add(store)
-        db.flush()
+        await db.flush()
 
-        # Record opening capital properly on the ledger
         cap_op = Operation(
             store_id=store.id,
             operation_type="initial_capital",
@@ -103,7 +129,7 @@ class StoreService:
             description=f"Opening capital investment for new branch '{store.name}'.",
         )
         db.add(cap_op)
-        db.flush()
+        await db.flush()
 
         db.add(
             FinanceTransaction(
@@ -115,14 +141,28 @@ class StoreService:
             )
         )
 
-        # Initialize independent inventory and demand profiles for every product
-        products = db.scalars(select(Product)).all()
-        first_store = db.scalar(select(Store).order_by(Store.id.asc()).limit(1))
+        # Initialize independent inventory and demand profiles for global + user's own products
+        products = (
+            await db.scalars(
+                select(Product).where(
+                    or_(Product.owner_id.is_(None), Product.owner_id == owner_id)
+                )
+            )
+        ).all()
+        first_store = await db.scalar(
+            select(Store)
+            .where(Store.owner_id == owner_id)
+            .order_by(Store.id.asc())
+            .limit(1)
+        )
         base_demands: dict[int, Decimal] = {}
         if first_store:
-            for dp in db.scalars(
-                select(DemandProfile).where(DemandProfile.store_id == first_store.id)
-            ).all():
+            dps = (
+                await db.scalars(
+                    select(DemandProfile).where(DemandProfile.store_id == first_store.id)
+                )
+            ).all()
+            for dp in dps:
                 base_demands[dp.product_id] = to_demand(dp.base_demand)
 
         for prod in products:
@@ -148,26 +188,30 @@ class StoreService:
                 )
             )
 
-        db.commit()
-        return cls.get_store(db, store.id)
+        await db.commit()
+        return await cls.get_store(db, owner_id=owner_id, store_id=store.id)
 
     @classmethod
-    def update_store(cls, db: Session, store_id: int, payload: StoreUpdate) -> StoreResponse:
-        store = db.get(Store, store_id)
+    async def update_store(
+        cls, db: AsyncSession, *, owner_id: int, store_id: int, payload: StoreUpdate
+    ) -> StoreResponse:
+        store = await db.scalar(
+            select(Store).where(Store.id == store_id, Store.owner_id == owner_id)
+        )
         if store is None:
             raise NotFoundError(f"Store #{store_id} was not found.")
         if payload.name is not None:
             store.name = payload.name.strip()
         if payload.status is not None:
             store.status = payload.status
-        db.commit()
-        return cls.get_store(db, store.id)
+        await db.commit()
+        return await cls.get_store(db, owner_id=owner_id, store_id=store.id)
 
 
 class ProductService:
     @staticmethod
-    def list_suppliers(db: Session) -> list[SupplierResponse]:
-        rows = db.scalars(select(Supplier).order_by(Supplier.name.asc())).all()
+    async def list_suppliers(db: AsyncSession) -> list[SupplierResponse]:
+        rows = (await db.scalars(select(Supplier).order_by(Supplier.name.asc()))).all()
         return [SupplierResponse.model_validate(r) for r in rows]
 
     @staticmethod
@@ -192,10 +236,11 @@ class ProductService:
         )
 
     @classmethod
-    def list_products(
+    async def list_products(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
+        owner_id: int,
         search: str | None = None,
         category: str | None = None,
         supplier_id: int | None = None,
@@ -205,8 +250,9 @@ class ProductService:
         page: int = 1,
         page_size: int = 50,
     ) -> PaginatedResponse[ProductResponse]:
-        stmt = select(Product).options(joinedload(Product.supplier))
-        count_stmt = select(func.count(Product.id))
+        owner_cond = or_(Product.owner_id.is_(None), Product.owner_id == owner_id)
+        stmt = select(Product).options(joinedload(Product.supplier)).where(owner_cond)
+        count_stmt = select(func.count(Product.id)).where(owner_cond)
 
         if active_only:
             stmt = stmt.where(Product.is_active.is_(True))
@@ -237,16 +283,14 @@ class ProductService:
         sort_col = sort_map.get(sort_by, Product.name)
         order_fn = desc if sort_dir.lower() == "desc" else asc
 
-        total = int(db.scalar(count_stmt) or 0)
+        total = int(await db.scalar(count_stmt) or 0)
         rows = (
-            db.scalars(
+            await db.scalars(
                 stmt.order_by(order_fn(sort_col))
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )
-            .unique()
-            .all()
-        )
+        ).unique().all()
         total_pages = max(1, (total + page_size - 1) // page_size)
         return PaginatedResponse(
             items=[cls._to_response(p) for p in rows],
@@ -257,13 +301,27 @@ class ProductService:
         )
 
     @classmethod
-    def create_product(cls, db: Session, payload: ProductCreate) -> ProductResponse:
-        if payload.supplier_id is not None and db.get(Supplier, payload.supplier_id) is None:
+    async def create_product(
+        cls, db: AsyncSession, *, owner_id: int, payload: ProductCreate
+    ) -> ProductResponse:
+        if payload.supplier_id is not None and await db.get(Supplier, payload.supplier_id) is None:
             raise NotFoundError(f"Supplier #{payload.supplier_id} was not found.")
 
+        sku_clean = payload.sku.strip().upper()
+        name_clean = payload.name.strip()
+        dup = await db.scalar(
+            select(Product).where(
+                or_(Product.owner_id.is_(None), Product.owner_id == owner_id),
+                or_(Product.sku == sku_clean, Product.name == name_clean),
+            )
+        )
+        if dup is not None:
+            raise BusinessRuleError("A product with this SKU or name already exists.")
+
         product = Product(
-            sku=payload.sku.strip().upper(),
-            name=payload.name.strip(),
+            owner_id=owner_id,
+            sku=sku_clean,
+            name=name_clean,
             description=payload.description.strip(),
             category=payload.category.strip(),
             icon=payload.icon.strip() or "package",
@@ -273,10 +331,12 @@ class ProductService:
             is_active=True,
         )
         db.add(product)
-        db.flush()
+        await db.flush()
 
-        # Initialize inventory (0) and demand profile for every existing store
-        stores = db.scalars(select(Store)).all()
+        # Initialize inventory (0) and demand profile ONLY for this user's stores
+        stores = (
+            await db.scalars(select(Store).where(Store.owner_id == owner_id))
+        ).all()
         bd = to_demand(payload.base_demand)
         for store in stores:
             db.add(
@@ -300,8 +360,8 @@ class ProductService:
                 )
             )
 
-        db.commit()
-        product = db.scalar(
+        await db.commit()
+        product = await db.scalar(
             select(Product)
             .options(joinedload(Product.supplier))
             .where(Product.id == product.id)
@@ -309,16 +369,22 @@ class ProductService:
         return cls._to_response(product)
 
     @classmethod
-    def update_product(
-        cls, db: Session, product_id: int, payload: ProductUpdate
+    async def update_product(
+        cls,
+        db: AsyncSession,
+        *,
+        owner_id: int,
+        product_id: int,
+        payload: ProductUpdate,
     ) -> ProductResponse:
-        product = db.scalar(
+        # Users can only edit their own custom products (never mutate another user's or shared global products)
+        product = await db.scalar(
             select(Product)
             .options(joinedload(Product.supplier))
-            .where(Product.id == product_id)
+            .where(Product.id == product_id, Product.owner_id == owner_id)
         )
         if product is None:
-            raise NotFoundError(f"Product #{product_id} was not found.")
+            raise NotFoundError(f"Product #{product_id} was not found or cannot be edited.")
 
         new_buy = (
             to_money(payload.base_purchase_price)
@@ -346,16 +412,17 @@ class ProductService:
         if payload.is_active is not None:
             product.is_active = payload.is_active
 
-        db.commit()
-        db.refresh(product)
+        await db.commit()
+        await db.refresh(product)
         return cls._to_response(product)
 
 
 class InventoryService:
     @staticmethod
-    def list_inventory(
-        db: Session,
+    async def list_inventory(
+        db: AsyncSession,
         *,
+        owner_id: int,
         store_id: int | None = None,
         search: str | None = None,
         category: str | None = None,
@@ -365,6 +432,9 @@ class InventoryService:
         page: int = 1,
         page_size: int = 50,
     ) -> PaginatedResponse[InventoryItemResponse]:
+        if store_id is not None:
+            await FinanceService._assert_user_store(db, owner_id=owner_id, store_id=store_id)
+
         stmt = (
             select(Inventory)
             .join(Product, Inventory.product_id == Product.id)
@@ -373,12 +443,13 @@ class InventoryService:
                 joinedload(Inventory.store),
                 joinedload(Inventory.product).joinedload(Product.supplier),
             )
-            .where(Product.is_active.is_(True))
+            .where(Store.owner_id == owner_id, Product.is_active.is_(True))
         )
         count_stmt = (
             select(func.count(Inventory.id))
             .join(Product, Inventory.product_id == Product.id)
-            .where(Product.is_active.is_(True))
+            .join(Store, Inventory.store_id == Store.id)
+            .where(Store.owner_id == owner_id, Product.is_active.is_(True))
         )
 
         if store_id is not None:
@@ -422,16 +493,14 @@ class InventoryService:
         sort_col = sort_map.get(sort_by, Product.name)
         order_fn = desc if sort_dir.lower() == "desc" else asc
 
-        total = int(db.scalar(count_stmt) or 0)
+        total = int(await db.scalar(count_stmt) or 0)
         rows = (
-            db.scalars(
+            await db.scalars(
                 stmt.order_by(order_fn(sort_col), Inventory.id.asc())
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )
-            .unique()
-            .all()
-        )
+        ).unique().all()
 
         items: list[InventoryItemResponse] = []
         for inv in rows:
@@ -513,10 +582,11 @@ class OperationService:
         )
 
     @classmethod
-    def list_operations(
+    async def list_operations(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
+        owner_id: int,
         store_id: int | None = None,
         operation_type: str | None = None,
         source: str | None = None,
@@ -526,13 +596,25 @@ class OperationService:
         page: int = 1,
         page_size: int = 20,
     ) -> PaginatedResponse[OperationResponse]:
-        stmt = select(Operation).options(
-            joinedload(Operation.store),
-            joinedload(Operation.supplier),
-            joinedload(Operation.game_day),
-            joinedload(Operation.items).joinedload(OperationItem.product),
+        if store_id is not None:
+            await FinanceService._assert_user_store(db, owner_id=owner_id, store_id=store_id)
+
+        stmt = (
+            select(Operation)
+            .join(Store, Operation.store_id == Store.id)
+            .options(
+                joinedload(Operation.store),
+                joinedload(Operation.supplier),
+                joinedload(Operation.game_day),
+                joinedload(Operation.items).joinedload(OperationItem.product),
+            )
+            .where(Store.owner_id == owner_id)
         )
-        count_stmt = select(func.count(Operation.id))
+        count_stmt = (
+            select(func.count(Operation.id))
+            .join(Store, Operation.store_id == Store.id)
+            .where(Store.owner_id == owner_id)
+        )
 
         if store_id is not None:
             stmt = stmt.where(Operation.store_id == store_id)
@@ -558,16 +640,14 @@ class OperationService:
         sort_col = sort_map.get(sort_by, Operation.created_at)
         order_fn = desc if sort_dir.lower() == "desc" else asc
 
-        total = int(db.scalar(count_stmt) or 0)
+        total = int(await db.scalar(count_stmt) or 0)
         rows = (
-            db.scalars(
+            await db.scalars(
                 stmt.order_by(order_fn(sort_col), Operation.id.desc())
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )
-            .unique()
-            .all()
-        )
+        ).unique().all()
         total_pages = max(1, (total + page_size - 1) // page_size)
         return PaginatedResponse(
             items=[cls.to_response(op) for op in rows],
@@ -578,17 +658,21 @@ class OperationService:
         )
 
     @classmethod
-    def get_operation(cls, db: Session, operation_id: int) -> OperationResponse:
-        op = db.scalar(
+    async def get_operation(
+        cls, db: AsyncSession, *, owner_id: int, operation_id: int
+    ) -> OperationResponse:
+        result = await db.execute(
             select(Operation)
+            .join(Store, Operation.store_id == Store.id)
             .options(
                 joinedload(Operation.store),
                 joinedload(Operation.supplier),
                 joinedload(Operation.game_day),
                 joinedload(Operation.items).joinedload(OperationItem.product),
             )
-            .where(Operation.id == operation_id)
+            .where(Operation.id == operation_id, Store.owner_id == owner_id)
         )
+        op = result.unique().scalar_one_or_none()
         if op is None:
             raise NotFoundError(f"Operation #{operation_id} was not found.")
         return cls.to_response(op)

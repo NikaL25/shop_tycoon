@@ -1,4 +1,4 @@
-"""Application settings loaded from environment variables (PostgreSQL / Neon ready)."""
+"""Application settings loaded from environment variables (Async PostgreSQL / Neon + JWT Auth)."""
 
 from decimal import Decimal
 from pathlib import Path
@@ -12,7 +12,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 def normalize_postgres_url(raw_url: str, *, field_name: str = "DATABASE_URL") -> str:
     """
-    Validate and normalize a PostgreSQL connection string for SQLAlchemy + psycopg 3.
+    Validate and normalize a PostgreSQL connection string for SQLAlchemy 2.x + async psycopg 3.
     - Rejects empty strings and SQLite URLs (no silent SQLite fallback).
     - Converts standard `postgres://` or `postgresql://` (e.g. Neon URLs) to `postgresql+psycopg://`.
     - Ensures `sslmode=require` is set automatically for Neon cloud hostnames.
@@ -66,7 +66,7 @@ def mask_database_url(raw_url: str) -> str:
 
 class Settings(BaseSettings):
     app_name: str = "Shop Tycoon API"
-    app_version: str = "2.0.0"
+    app_version: str = "3.0.0"
     app_env: str = "development"
     debug: bool = False
 
@@ -76,6 +76,14 @@ class Settings(BaseSettings):
     database_url_unpooled: str | None = None
     # Optional dedicated PostgreSQL database for Pytest
     test_database_url: str | None = None
+
+    # JWT & Cookie Authentication settings (never hardcode real secrets in source code)
+    jwt_secret_key: str
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 30
+    refresh_token_expire_days: int = 7
+    cookie_secure: bool = False
+    cookie_samesite: str = "lax"
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173"
     max_simulation_days_per_run: int = 30
@@ -106,6 +114,16 @@ class Settings(BaseSettings):
         if value is None or not value.strip():
             return None
         return normalize_postgres_url(value, field_name="TEST_DATABASE_URL")
+
+    @field_validator("jwt_secret_key")
+    @classmethod
+    def _validate_jwt_secret(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if len(cleaned) < 16:
+            raise ValueError(
+                "JWT_SECRET_KEY must be set in backend/.env and be at least 16 characters long."
+            )
+        return cleaned
 
     @property
     def migration_database_url(self) -> str:

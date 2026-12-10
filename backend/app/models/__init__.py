@@ -12,11 +12,15 @@ from app.models.entities import (
     Operation,
     OperationItem,
     Product,
+    RefreshToken,
     Store,
     Supplier,
+    User,
 )
 
 __all__ = [
+    "User",
+    "RefreshToken",
     "Store",
     "Supplier",
     "Product",

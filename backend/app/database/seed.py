@@ -1,8 +1,8 @@
-"""Idempotent database seeding for initial Shop Tycoon game state."""
+"""Async idempotent catalog seeding and per-user atomic business bootstrap."""
 
 from decimal import Decimal
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.decimal_utils import to_demand, to_money, to_unit_cost
 from app.models import (
@@ -160,28 +160,38 @@ STARTER_PRODUCTS = [
     ),
 ]
 
+STARTER_META_BY_SKU = {
+    row[0]: (row[8], row[9]) for row in STARTER_PRODUCTS
+}
 
-def seed_initial_data(db: Session, initial_capital: Decimal = Decimal("1500.00")) -> Store:
-    """Populate initial game state if the database is empty. Safe to call repeatedly."""
-    existing_store = db.scalar(select(Store).order_by(Store.id.asc()).limit(1))
-    if existing_store is not None:
-        # Ensure BusinessState exists
-        if db.get(BusinessState, 1) is None:
-            db.add(BusinessState(id=1, stage="kiosk", current_day=0))
-            db.commit()
-        return existing_store
 
-    state = BusinessState(id=1, stage="kiosk", current_day=0)
-    db.add(state)
+async def ensure_global_catalog(db: AsyncSession, *, commit: bool = False) -> list[Product]:
+    """Ensure the shared starter suppliers and global catalog products (owner_id IS NULL) exist."""
+    existing_suppliers = (
+        await db.scalars(select(Supplier).order_by(Supplier.id.asc()))
+    ).all()
+    suppliers_by_name = {s.name: s for s in existing_suppliers}
+    ordered_suppliers: list[Supplier] = []
 
-    suppliers: list[Supplier] = []
     for item in STARTER_SUPPLIERS:
-        supplier = Supplier(**item)
-        db.add(supplier)
-        suppliers.append(supplier)
-    db.flush()
+        sup = suppliers_by_name.get(item["name"])
+        if sup is None:
+            sup = Supplier(**item)
+            db.add(sup)
+            await db.flush()
+            suppliers_by_name[sup.name] = sup
+        ordered_suppliers.append(sup)
 
-    products: list[tuple[Product, Decimal, int]] = []
+    existing_products = (
+        await db.scalars(
+            select(Product)
+            .where(Product.owner_id.is_(None))
+            .order_by(Product.id.asc())
+        )
+    ).all()
+    products_by_sku = {p.sku: p for p in existing_products}
+    global_products: list[Product] = []
+
     for (
         sku,
         name,
@@ -191,26 +201,72 @@ def seed_initial_data(db: Session, initial_capital: Decimal = Decimal("1500.00")
         sup_idx,
         buy_price,
         sell_price,
-        base_demand,
-        starter_qty,
+        _base_demand,
+        _starter_qty,
     ) in STARTER_PRODUCTS:
-        product = Product(
-            sku=sku,
-            name=name,
-            description=desc,
-            category=category,
-            icon=icon,
-            supplier_id=suppliers[sup_idx].id,
-            base_purchase_price=to_money(buy_price),
-            base_selling_price=to_money(sell_price),
-            is_active=True,
+        prod = products_by_sku.get(sku)
+        if prod is None:
+            prod = Product(
+                owner_id=None,
+                sku=sku,
+                name=name,
+                description=desc,
+                category=category,
+                icon=icon,
+                supplier_id=ordered_suppliers[sup_idx].id,
+                base_purchase_price=to_money(buy_price),
+                base_selling_price=to_money(sell_price),
+                is_active=True,
+            )
+            db.add(prod)
+            await db.flush()
+            products_by_sku[sku] = prod
+        global_products.append(prod)
+
+    if commit:
+        await db.commit()
+    return global_products
+
+
+async def seed_user_business(
+    db: AsyncSession,
+    *,
+    owner_id: int,
+    initial_capital: Decimal = Decimal("1500.00"),
+    commit: bool = True,
+) -> Store:
+    """Atomically create a newly registered user's isolated BusinessState and starter Street Stall."""
+    existing_store = await db.scalar(
+        select(Store)
+        .where(Store.owner_id == owner_id)
+        .order_by(Store.id.asc())
+        .limit(1)
+    )
+    if existing_store is not None:
+        existing_state = await db.scalar(
+            select(BusinessState).where(BusinessState.owner_id == owner_id)
         )
-        db.add(product)
-        products.append((product, base_demand, starter_qty))
-    db.flush()
+        if existing_state is None:
+            db.add(BusinessState(owner_id=owner_id, stage="kiosk", current_day=0))
+            if commit:
+                await db.commit()
+            else:
+                await db.flush()
+        return existing_store
+
+    global_products = await ensure_global_catalog(db, commit=False)
+    first_supplier = await db.scalar(select(Supplier).order_by(Supplier.id.asc()).limit(1))
+
+    state = await db.scalar(
+        select(BusinessState).where(BusinessState.owner_id == owner_id)
+    )
+    if state is None:
+        state = BusinessState(owner_id=owner_id, stage="kiosk", current_day=0)
+        db.add(state)
 
     cap = to_money(initial_capital)
     store = Store(
+        owner_id=owner_id,
         name="Sunrise Corner Stall",
         store_type="kiosk",
         level=1,
@@ -219,9 +275,8 @@ def seed_initial_data(db: Session, initial_capital: Decimal = Decimal("1500.00")
         daily_operating_cost=Decimal("15.00"),
     )
     db.add(store)
-    db.flush()
+    await db.flush()
 
-    # Record initial capital operation + finance transaction
     cap_op = Operation(
         store_id=store.id,
         operation_type="initial_capital",
@@ -232,7 +287,7 @@ def seed_initial_data(db: Session, initial_capital: Decimal = Decimal("1500.00")
         description="Opening business capital deposited for Sunrise Corner Stall.",
     )
     db.add(cap_op)
-    db.flush()
+    await db.flush()
 
     db.add(
         FinanceTransaction(
@@ -244,11 +299,13 @@ def seed_initial_data(db: Session, initial_capital: Decimal = Decimal("1500.00")
         )
     )
 
-    # Create inventory + demand profiles for all products, and record starter delivery properly
     starter_items_spec: list[tuple[Product, Inventory, int]] = []
     starter_total = Decimal("0.00")
 
-    for product, base_demand, starter_qty in products:
+    for product in global_products:
+        base_demand, starter_qty = STARTER_META_BY_SKU.get(
+            product.sku, (Decimal("4.00"), 0)
+        )
         inv = Inventory(
             store_id=store.id,
             product_id=product.id,
@@ -272,13 +329,14 @@ def seed_initial_data(db: Session, initial_capital: Decimal = Decimal("1500.00")
             line_total = to_money(product.base_purchase_price * starter_qty)
             starter_total += line_total
             starter_items_spec.append((product, inv, starter_qty))
-    db.flush()
+
+    await db.flush()
 
     if starter_items_spec and starter_total <= cap:
         balance_after = to_money(cap - starter_total)
         purchase_op = Operation(
             store_id=store.id,
-            supplier_id=suppliers[0].id,
+            supplier_id=first_supplier.id if first_supplier else None,
             operation_type="purchase",
             source="system",
             total_amount=starter_total,
@@ -287,7 +345,7 @@ def seed_initial_data(db: Session, initial_capital: Decimal = Decimal("1500.00")
             description="Starter inventory delivery to stock Sunrise Corner Stall shelves.",
         )
         db.add(purchase_op)
-        db.flush()
+        await db.flush()
 
         for product, inv, qty in starter_items_spec:
             unit_price = to_money(product.base_purchase_price)
@@ -318,6 +376,9 @@ def seed_initial_data(db: Session, initial_capital: Decimal = Decimal("1500.00")
             )
         )
 
-    db.commit()
-    db.refresh(store)
+    if commit:
+        await db.commit()
+        await db.refresh(store)
+    else:
+        await db.flush()
     return store

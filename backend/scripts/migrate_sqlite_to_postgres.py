@@ -31,11 +31,11 @@ PROJECT_ROOT = BACKEND_DIR.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from sqlalchemy import Boolean, DateTime, Numeric, Table, func, inspect, select, text
+from sqlalchemy import Boolean, DateTime, Numeric, Table, create_engine, func, inspect, select, text
 from sqlalchemy.engine import Engine
 
 from app.core.config import mask_database_url, settings
-from app.database.session import Base, create_db_engine
+from app.database.session import Base
 import app.models  # noqa: F401 - register all ORM models on Base.metadata
 
 
@@ -290,7 +290,7 @@ def main() -> int:
     total_sqlite = sum(sqlite_counts.values())
     print(f"Loaded {total_sqlite} rows across {len(MIGRATION_TABLE_ORDER)} tables (Cash ledger sum: ${sqlite_cash_sum}).")
 
-    pg_engine = create_db_engine(target_url)
+    pg_engine = create_engine(target_url, future=True, pool_pre_ping=True)
     try:
         # 1. Verify PostgreSQL schema exists (Alembic must be run first!)
         pg_tables = set(inspect(pg_engine).get_table_names())

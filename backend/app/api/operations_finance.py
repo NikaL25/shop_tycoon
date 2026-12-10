@@ -1,9 +1,11 @@
-"""Purchases, Sales, Operations, and Finance REST endpoints."""
+"""Async Purchases, Sales, Operations, and Finance REST endpoints (authenticated)."""
 
 from fastapi import APIRouter, Depends, Query, status
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_user
 from app.database.session import get_db
+from app.models import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.finance import (
     DailyFinancePoint,
@@ -29,11 +31,14 @@ router = APIRouter(tags=["Operations & Finance"])
 @router.post(
     "/purchases", response_model=OperationResponse, status_code=status.HTTP_201_CREATED
 )
-def create_purchase(
-    payload: PurchaseCreate, db: Session = Depends(get_db)
+async def create_purchase(
+    payload: PurchaseCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> OperationResponse:
-    op = PurchaseService.execute_purchase(
+    op = await PurchaseService.execute_purchase(
         db,
+        owner_id=current_user.id,
         store_id=payload.store_id,
         supplier_id=payload.supplier_id,
         items=payload.items,
@@ -46,11 +51,14 @@ def create_purchase(
 @router.post(
     "/sales", response_model=OperationResponse, status_code=status.HTTP_201_CREATED
 )
-def create_sale(
-    payload: SaleCreate, db: Session = Depends(get_db)
+async def create_sale(
+    payload: SaleCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> OperationResponse:
-    op = SalesService.execute_sale(
+    op = await SalesService.execute_sale(
         db,
+        owner_id=current_user.id,
         store_id=payload.store_id,
         items=payload.items,
         description=payload.description,
@@ -60,7 +68,7 @@ def create_sale(
 
 
 @router.get("/operations", response_model=PaginatedResponse[OperationResponse])
-def list_operations(
+async def list_operations(
     store_id: int | None = Query(default=None),
     operation_type: str | None = Query(default=None),
     source: str | None = Query(default=None),
@@ -69,10 +77,12 @@ def list_operations(
     sort_dir: str = Query(default="desc"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
-    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[OperationResponse]:
-    return OperationService.list_operations(
+    return await OperationService.list_operations(
         db,
+        owner_id=current_user.id,
         store_id=store_id,
         operation_type=operation_type,
         source=source,
@@ -85,32 +95,42 @@ def list_operations(
 
 
 @router.get("/operations/{operation_id}", response_model=OperationResponse)
-def get_operation(
-    operation_id: int, db: Session = Depends(get_db)
+async def get_operation(
+    operation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> OperationResponse:
-    return OperationService.get_operation(db, operation_id)
+    return await OperationService.get_operation(
+        db, owner_id=current_user.id, operation_id=operation_id
+    )
 
 
 @router.get("/finance/summary", response_model=FinanceSummaryResponse)
-def get_finance_summary(
-    store_id: int | None = Query(default=None), db: Session = Depends(get_db)
+async def get_finance_summary(
+    store_id: int | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> FinanceSummaryResponse:
-    return FinanceService.get_summary(db, store_id=store_id)
+    return await FinanceService.get_summary(
+        db, owner_id=current_user.id, store_id=store_id
+    )
 
 
 @router.get(
     "/finance/transactions",
     response_model=PaginatedResponse[FinanceTransactionResponse],
 )
-def list_finance_transactions(
+async def list_finance_transactions(
     store_id: int | None = Query(default=None),
     transaction_type: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
-    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[FinanceTransactionResponse]:
-    return FinanceService.list_transactions(
+    return await FinanceService.list_transactions(
         db,
+        owner_id=current_user.id,
         store_id=store_id,
         transaction_type=transaction_type,
         page=page,
@@ -119,17 +139,25 @@ def list_finance_transactions(
 
 
 @router.get("/finance/daily", response_model=list[DailyFinancePoint])
-def get_daily_finance(
-    store_id: int | None = Query(default=None), db: Session = Depends(get_db)
+async def get_daily_finance(
+    store_id: int | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> list[DailyFinancePoint]:
-    return FinanceService.get_daily_series(db, store_id=store_id)
+    return await FinanceService.get_daily_series(
+        db, owner_id=current_user.id, store_id=store_id
+    )
 
 
 @router.get("/finance/reconcile", response_model=FinanceReconciliationResponse)
-def reconcile_finances(
-    store_id: int | None = Query(default=None), db: Session = Depends(get_db)
+async def reconcile_finances(
+    store_id: int | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> FinanceReconciliationResponse:
-    return FinanceService.reconcile(db, store_id=store_id)
+    return await FinanceService.reconcile(
+        db, owner_id=current_user.id, store_id=store_id
+    )
 
 
 @router.post(
@@ -137,17 +165,22 @@ def reconcile_finances(
     response_model=OperationResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_operating_expense(
-    payload: OperatingExpenseCreate, db: Session = Depends(get_db)
+async def create_operating_expense(
+    payload: OperatingExpenseCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> OperationResponse:
-    op = FinanceService.record_operating_expense(
+    op = await FinanceService.record_operating_expense(
         db,
+        owner_id=current_user.id,
         store_id=payload.store_id,
         amount=payload.amount,
         description=payload.description,
         source="manual",
     )
-    return OperationService.get_operation(db, op.id)
+    return await OperationService.get_operation(
+        db, owner_id=current_user.id, operation_id=op.id
+    )
 
 
 @router.post(
@@ -155,13 +188,18 @@ def create_operating_expense(
     response_model=OperationResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_owner_withdrawal(
-    payload: OwnerWithdrawalCreate, db: Session = Depends(get_db)
+async def create_owner_withdrawal(
+    payload: OwnerWithdrawalCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> OperationResponse:
-    op = FinanceService.record_owner_withdrawal(
+    op = await FinanceService.record_owner_withdrawal(
         db,
+        owner_id=current_user.id,
         store_id=payload.store_id,
         amount=payload.amount,
         description=payload.description,
     )
-    return OperationService.get_operation(db, op.id)
+    return await OperationService.get_operation(
+        db, owner_id=current_user.id, operation_id=op.id
+    )

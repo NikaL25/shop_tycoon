@@ -1,9 +1,10 @@
-"""FinanceService: cash ledger, accrual P&L, owner withdrawals, and full reconciliation."""
+"""Async FinanceService: per-user cash ledger, accrual P&L, owner withdrawals, and 6-point reconciliation."""
 
 from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
 from app.core.decimal_utils import ZERO, to_money
 from app.core.exceptions import AppError, InsufficientFundsError, NotFoundError
@@ -26,24 +27,52 @@ from app.schemas.finance import (
 
 
 class FinanceService:
-    """Single source of truth for cash balance, profit metrics, and accounting checks."""
+    """Single source of truth for per-user cash balance, profit metrics, and accounting checks."""
 
     @staticmethod
-    def get_cash_balance(db: Session, store_id: int | None = None) -> Decimal:
-        """Compute cash balance strictly by summing signed FinanceTransaction records."""
-        stmt = select(func.coalesce(func.sum(FinanceTransaction.amount), 0))
+    async def _assert_user_store(
+        db: AsyncSession,
+        *,
+        owner_id: int,
+        store_id: int,
+        for_update: bool = False,
+    ) -> Store:
+        stmt = select(Store).where(Store.id == store_id, Store.owner_id == owner_id)
+        if for_update:
+            stmt = stmt.with_for_update()
+        store = await db.scalar(stmt)
+        if store is None:
+            raise NotFoundError(f"Store #{store_id} was not found.")
+        return store
+
+    @staticmethod
+    async def get_cash_balance(
+        db: AsyncSession, *, owner_id: int, store_id: int | None = None
+    ) -> Decimal:
+        """Compute cash balance strictly by summing signed FinanceTransaction records for this user."""
+        stmt = (
+            select(func.coalesce(func.sum(FinanceTransaction.amount), 0))
+            .join(Store, FinanceTransaction.store_id == Store.id)
+            .where(Store.owner_id == owner_id)
+        )
         if store_id is not None:
             stmt = stmt.where(FinanceTransaction.store_id == store_id)
-        result = db.scalar(stmt)
+        result = await db.scalar(stmt)
         return to_money(Decimal(str(result or 0)))
 
     @staticmethod
-    def get_inventory_value(db: Session, store_id: int | None = None) -> Decimal:
-        """Compute total stock valuation at weighted average unit cost."""
-        stmt = select(Inventory)
+    async def get_inventory_value(
+        db: AsyncSession, *, owner_id: int, store_id: int | None = None
+    ) -> Decimal:
+        """Compute total stock valuation at weighted average unit cost for this user."""
+        stmt = (
+            select(Inventory)
+            .join(Store, Inventory.store_id == Store.id)
+            .where(Store.owner_id == owner_id)
+        )
         if store_id is not None:
             stmt = stmt.where(Inventory.store_id == store_id)
-        rows = db.scalars(stmt).all()
+        rows = (await db.scalars(stmt)).all()
         total = sum(
             (Decimal(row.quantity) * Decimal(row.avg_unit_cost) for row in rows),
             Decimal("0.0000"),
@@ -51,16 +80,19 @@ class FinanceService:
         return to_money(total)
 
     @staticmethod
-    def get_cogs(db: Session, store_id: int | None = None) -> Decimal:
+    async def get_cogs(
+        db: AsyncSession, *, owner_id: int, store_id: int | None = None
+    ) -> Decimal:
         """Compute Cost of Goods Sold strictly from immutable sale OperationItem snapshots."""
         stmt = (
             select(OperationItem)
             .join(Operation, OperationItem.operation_id == Operation.id)
-            .where(Operation.operation_type == "sale")
+            .join(Store, Operation.store_id == Store.id)
+            .where(Store.owner_id == owner_id, Operation.operation_type == "sale")
         )
         if store_id is not None:
             stmt = stmt.where(Operation.store_id == store_id)
-        items = db.scalars(stmt).all()
+        items = (await db.scalars(stmt)).all()
         total = sum(
             (Decimal(item.quantity) * Decimal(item.unit_cost_snapshot) for item in items),
             Decimal("0.0000"),
@@ -68,25 +100,28 @@ class FinanceService:
         return to_money(total)
 
     @classmethod
-    def get_summary(
-        cls, db: Session, store_id: int | None = None
+    async def get_summary(
+        cls, db: AsyncSession, *, owner_id: int, store_id: int | None = None
     ) -> FinanceSummaryResponse:
         store_name = "All Stores"
         if store_id is not None:
-            store = db.get(Store, store_id)
-            if store is None:
-                raise NotFoundError(f"Store #{store_id} was not found.")
+            store = await cls._assert_user_store(db, owner_id=owner_id, store_id=store_id)
             store_name = store.name
 
-        tx_stmt = select(
-            FinanceTransaction.transaction_type,
-            func.coalesce(func.sum(FinanceTransaction.amount), 0),
-        ).group_by(FinanceTransaction.transaction_type)
+        tx_stmt = (
+            select(
+                FinanceTransaction.transaction_type,
+                func.coalesce(func.sum(FinanceTransaction.amount), 0),
+            )
+            .join(Store, FinanceTransaction.store_id == Store.id)
+            .where(Store.owner_id == owner_id)
+            .group_by(FinanceTransaction.transaction_type)
+        )
         if store_id is not None:
             tx_stmt = tx_stmt.where(FinanceTransaction.store_id == store_id)
 
         totals_by_type: dict[str, Decimal] = {}
-        for tx_type, total in db.execute(tx_stmt).all():
+        for tx_type, total in (await db.execute(tx_stmt)).all():
             totals_by_type[tx_type] = to_money(Decimal(str(total or 0)))
 
         initial_capital = totals_by_type.get("initial_capital", ZERO)
@@ -102,28 +137,39 @@ class FinanceService:
             - operating_expenses
             - owner_withdrawals
         )
-        cogs = cls.get_cogs(db, store_id)
+        cogs = await cls.get_cogs(db, owner_id=owner_id, store_id=store_id)
         gross_profit = to_money(revenue - cogs)
         net_profit = to_money(gross_profit - operating_expenses)
-        inventory_value = cls.get_inventory_value(db, store_id)
+        inventory_value = await cls.get_inventory_value(
+            db, owner_id=owner_id, store_id=store_id
+        )
 
-        op_count_stmt = select(
-            Operation.operation_type, func.count(Operation.id)
-        ).group_by(Operation.operation_type)
+        op_count_stmt = (
+            select(Operation.operation_type, func.count(Operation.id))
+            .join(Store, Operation.store_id == Store.id)
+            .where(Store.owner_id == owner_id)
+            .group_by(Operation.operation_type)
+        )
         if store_id is not None:
             op_count_stmt = op_count_stmt.where(Operation.store_id == store_id)
-        op_counts = {t: int(c) for t, c in db.execute(op_count_stmt).all()}
+        op_counts = {t: int(c) for t, c in (await db.execute(op_count_stmt)).all()}
 
         total_sales_count = op_counts.get("sale", 0)
         total_purchases_count = op_counts.get("purchase", 0)
 
         if store_id is None:
-            sim_customers = db.scalar(
-                select(func.coalesce(func.sum(GameDay.total_customers), 0))
+            sim_customers = await db.scalar(
+                select(func.coalesce(func.sum(GameDay.total_customers), 0)).where(
+                    GameDay.owner_id == owner_id
+                )
             )
-            manual_sales = db.scalar(
-                select(func.count(Operation.id)).where(
-                    Operation.operation_type == "sale", Operation.source == "manual"
+            manual_sales = await db.scalar(
+                select(func.count(Operation.id))
+                .join(Store, Operation.store_id == Store.id)
+                .where(
+                    Store.owner_id == owner_id,
+                    Operation.operation_type == "sale",
+                    Operation.source == "manual",
                 )
             )
             total_customers = int(sim_customers or 0) + int(manual_sales or 0)
@@ -164,128 +210,158 @@ class FinanceService:
         )
 
     @classmethod
-    def record_operating_expense(
+    async def record_operating_expense(
         cls,
-        db: Session,
+        db: AsyncSession,
+        *,
+        owner_id: int,
         store_id: int,
         amount: Decimal,
         description: str,
-        *,
         source: str = "manual",
         game_day_id: int | None = None,
         commit: bool = True,
     ) -> Operation:
-        store = db.get(Store, store_id)
-        if store is None:
-            raise NotFoundError(f"Store #{store_id} was not found.")
-
         amt = to_money(amount)
         if amt <= ZERO:
             raise AppError("Expense amount must be greater than zero.")
 
-        balance_before = cls.get_cash_balance(db, store_id)
-        if balance_before < amt:
-            raise InsufficientFundsError(
-                f"Not enough cash in {store.name} to pay this expense. "
-                f"Available: ${balance_before}, required: ${amt}.",
-                available=str(balance_before),
-                required=str(amt),
-            )
+        try:
+            async with db.begin_nested():
+                store = await cls._assert_user_store(
+                    db, owner_id=owner_id, store_id=store_id, for_update=True
+                )
+                balance_before = await cls.get_cash_balance(
+                    db, owner_id=owner_id, store_id=store_id
+                )
+                if balance_before < amt:
+                    raise InsufficientFundsError(
+                        f"Not enough cash in {store.name} to pay this expense. "
+                        f"Available: ${balance_before}, required: ${amt}.",
+                        available=str(balance_before),
+                        required=str(amt),
+                    )
 
-        balance_after = to_money(balance_before - amt)
-        op = Operation(
-            store_id=store.id,
-            game_day_id=game_day_id,
-            operation_type="operating_expense",
-            source=source,
-            total_amount=amt,
-            balance_before=balance_before,
-            balance_after=balance_after,
-            description=description.strip(),
-        )
-        db.add(op)
-        db.flush()
+                balance_after = to_money(balance_before - amt)
+                op = Operation(
+                    store_id=store.id,
+                    game_day_id=game_day_id,
+                    operation_type="operating_expense",
+                    source=source,
+                    total_amount=amt,
+                    balance_before=balance_before,
+                    balance_after=balance_after,
+                    description=description.strip(),
+                )
+                db.add(op)
+                await db.flush()
 
-        db.add(
-            FinanceTransaction(
-                store_id=store.id,
-                operation_id=op.id,
-                transaction_type="operating_expense",
-                amount=-amt,
-                description=description.strip(),
-            )
-        )
+                db.add(
+                    FinanceTransaction(
+                        store_id=store.id,
+                        operation_id=op.id,
+                        transaction_type="operating_expense",
+                        amount=-amt,
+                        description=description.strip(),
+                    )
+                )
+                await db.flush()
 
-        if commit:
-            db.commit()
-            db.refresh(op)
-        else:
-            db.flush()
+            if commit:
+                await db.commit()
+                await db.refresh(op)
+        except Exception:
+            if commit:
+                await db.rollback()
+            raise
         return op
 
     @classmethod
-    def record_owner_withdrawal(
+    async def record_owner_withdrawal(
         cls,
-        db: Session,
+        db: AsyncSession,
+        *,
+        owner_id: int,
         store_id: int,
         amount: Decimal,
         description: str = "Owner profit withdrawal",
     ) -> Operation:
-        store = db.get(Store, store_id)
-        if store is None:
-            raise NotFoundError(f"Store #{store_id} was not found.")
-
         amt = to_money(amount)
         if amt <= ZERO:
             raise AppError("Withdrawal amount must be greater than zero.")
 
-        balance_before = cls.get_cash_balance(db, store_id)
-        if balance_before < amt:
-            raise InsufficientFundsError(
-                f"Not enough cash in {store.name} to withdraw ${amt}. "
-                f"Current cash balance is ${balance_before}.",
-                available=str(balance_before),
-                required=str(amt),
-            )
+        try:
+            async with db.begin_nested():
+                store = await cls._assert_user_store(
+                    db, owner_id=owner_id, store_id=store_id, for_update=True
+                )
+                balance_before = await cls.get_cash_balance(
+                    db, owner_id=owner_id, store_id=store_id
+                )
+                if balance_before < amt:
+                    raise InsufficientFundsError(
+                        f"Not enough cash in {store.name} to withdraw ${amt}. "
+                        f"Current cash balance is ${balance_before}.",
+                        available=str(balance_before),
+                        required=str(amt),
+                    )
 
-        balance_after = to_money(balance_before - amt)
-        op = Operation(
-            store_id=store.id,
-            operation_type="owner_withdrawal",
-            source="manual",
-            total_amount=amt,
-            balance_before=balance_before,
-            balance_after=balance_after,
-            description=description.strip(),
-        )
-        db.add(op)
-        db.flush()
+                balance_after = to_money(balance_before - amt)
+                op = Operation(
+                    store_id=store.id,
+                    operation_type="owner_withdrawal",
+                    source="manual",
+                    total_amount=amt,
+                    balance_before=balance_before,
+                    balance_after=balance_after,
+                    description=description.strip(),
+                )
+                db.add(op)
+                await db.flush()
 
-        db.add(
-            FinanceTransaction(
-                store_id=store.id,
-                operation_id=op.id,
-                transaction_type="owner_withdrawal",
-                amount=-amt,
-                description=description.strip(),
-            )
-        )
-        db.commit()
-        db.refresh(op)
+                db.add(
+                    FinanceTransaction(
+                        store_id=store.id,
+                        operation_id=op.id,
+                        transaction_type="owner_withdrawal",
+                        amount=-amt,
+                        description=description.strip(),
+                    )
+                )
+                await db.flush()
+
+            await db.commit()
+            await db.refresh(op)
+        except Exception:
+            await db.rollback()
+            raise
         return op
 
-    @staticmethod
-    def list_transactions(
-        db: Session,
+    @classmethod
+    async def list_transactions(
+        cls,
+        db: AsyncSession,
+        *,
+        owner_id: int,
         store_id: int | None = None,
         transaction_type: str | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> PaginatedResponse[FinanceTransactionResponse]:
-        stmt = select(FinanceTransaction).options(
-            joinedload(FinanceTransaction.store)
+        if store_id is not None:
+            await cls._assert_user_store(db, owner_id=owner_id, store_id=store_id)
+
+        stmt = (
+            select(FinanceTransaction)
+            .join(Store, FinanceTransaction.store_id == Store.id)
+            .options(joinedload(FinanceTransaction.store))
+            .where(Store.owner_id == owner_id)
         )
-        count_stmt = select(func.count(FinanceTransaction.id))
+        count_stmt = (
+            select(func.count(FinanceTransaction.id))
+            .join(Store, FinanceTransaction.store_id == Store.id)
+            .where(Store.owner_id == owner_id)
+        )
 
         if store_id is not None:
             stmt = stmt.where(FinanceTransaction.store_id == store_id)
@@ -296,13 +372,13 @@ class FinanceService:
                 FinanceTransaction.transaction_type == transaction_type
             )
 
-        total = int(db.scalar(count_stmt) or 0)
+        total = int(await db.scalar(count_stmt) or 0)
         stmt = (
             stmt.order_by(FinanceTransaction.created_at.desc(), FinanceTransaction.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
-        rows = db.scalars(stmt).all()
+        rows = (await db.scalars(stmt)).all()
 
         items = [
             FinanceTransactionResponse(
@@ -326,11 +402,20 @@ class FinanceService:
             total_pages=total_pages,
         )
 
-    @staticmethod
-    def get_daily_series(
-        db: Session, store_id: int | None = None
+    @classmethod
+    async def get_daily_series(
+        cls, db: AsyncSession, *, owner_id: int, store_id: int | None = None
     ) -> list[DailyFinancePoint]:
-        days = db.scalars(select(GameDay).order_by(GameDay.day_number.asc())).all()
+        if store_id is not None:
+            await cls._assert_user_store(db, owner_id=owner_id, store_id=store_id)
+
+        days = (
+            await db.scalars(
+                select(GameDay)
+                .where(GameDay.owner_id == owner_id)
+                .order_by(GameDay.day_number.asc())
+            )
+        ).all()
         if not days:
             return []
 
@@ -357,13 +442,19 @@ class FinanceService:
                 )
             return points
 
-        # Store-filtered breakdown from operations linked to each game_day
         points = []
         for day in days:
-            ops = db.scalars(
-                select(Operation)
-                .options(joinedload(Operation.items))
-                .where(Operation.game_day_id == day.id, Operation.store_id == store_id)
+            ops = (
+                await db.scalars(
+                    select(Operation)
+                    .join(Store, Operation.store_id == Store.id)
+                    .options(joinedload(Operation.items))
+                    .where(
+                        Store.owner_id == owner_id,
+                        Operation.game_day_id == day.id,
+                        Operation.store_id == store_id,
+                    )
+                )
             ).unique().all()
 
             rev = ZERO
@@ -400,18 +491,22 @@ class FinanceService:
         return points
 
     @classmethod
-    def reconcile(
-        cls, db: Session, store_id: int | None = None
+    async def reconcile(
+        cls, db: AsyncSession, *, owner_id: int, store_id: int | None = None
     ) -> FinanceReconciliationResponse:
-        """Run 6 strict accounting and inventory checks to prove ledger accuracy."""
-        summary = cls.get_summary(db, store_id)
+        """Run 6 strict accounting and inventory checks scoped strictly to this user."""
+        summary = await cls.get_summary(db, owner_id=owner_id, store_id=store_id)
         checks: list[ReconciliationCheckItem] = []
 
-        # Check 1: Initial Capital in Stores matches Initial Capital ledger entries
-        store_cap_stmt = select(func.coalesce(func.sum(Store.initial_capital), 0))
+        # Check 1: Initial Capital Match
+        store_cap_stmt = select(func.coalesce(func.sum(Store.initial_capital), 0)).where(
+            Store.owner_id == owner_id
+        )
         if store_id is not None:
             store_cap_stmt = store_cap_stmt.where(Store.id == store_id)
-        expected_initial_capital = to_money(Decimal(str(db.scalar(store_cap_stmt) or 0)))
+        expected_initial_capital = to_money(
+            Decimal(str(await db.scalar(store_cap_stmt) or 0))
+        )
         diff1 = to_money(summary.initial_capital - expected_initial_capital)
         checks.append(
             ReconciliationCheckItem(
@@ -424,8 +519,10 @@ class FinanceService:
             )
         )
 
-        # Check 2: Cash Balance Formula vs Raw Ledger Sum
-        raw_ledger_sum = cls.get_cash_balance(db, store_id)
+        # Check 2: Cash Balance vs Raw Ledger Sum
+        raw_ledger_sum = await cls.get_cash_balance(
+            db, owner_id=owner_id, store_id=store_id
+        )
         diff2 = to_money(summary.cash_balance - raw_ledger_sum)
         checks.append(
             ReconciliationCheckItem(
@@ -442,11 +539,14 @@ class FinanceService:
         sale_items_stmt = (
             select(func.coalesce(func.sum(OperationItem.total_amount), 0))
             .join(Operation, OperationItem.operation_id == Operation.id)
-            .where(Operation.operation_type == "sale")
+            .join(Store, Operation.store_id == Store.id)
+            .where(Store.owner_id == owner_id, Operation.operation_type == "sale")
         )
         if store_id is not None:
             sale_items_stmt = sale_items_stmt.where(Operation.store_id == store_id)
-        sale_items_total = to_money(Decimal(str(db.scalar(sale_items_stmt) or 0)))
+        sale_items_total = to_money(
+            Decimal(str(await db.scalar(sale_items_stmt) or 0))
+        )
         diff3 = to_money(summary.revenue - sale_items_total)
         checks.append(
             ReconciliationCheckItem(
@@ -459,8 +559,8 @@ class FinanceService:
             )
         )
 
-        # Check 4: COGS Integrity vs Sale Cost Snapshots
-        computed_cogs = cls.get_cogs(db, store_id)
+        # Check 4: COGS Integrity
+        computed_cogs = await cls.get_cogs(db, owner_id=owner_id, store_id=store_id)
         diff4 = to_money(summary.cogs - computed_cogs)
         checks.append(
             ReconciliationCheckItem(
@@ -474,30 +574,41 @@ class FinanceService:
         )
 
         # Check 5: Zero Negative Stock & Inventory Stock Ledger Consistency
-        neg_stmt = select(func.count(Inventory.id)).where(Inventory.quantity < 0)
+        neg_stmt = (
+            select(func.count(Inventory.id))
+            .join(Store, Inventory.store_id == Store.id)
+            .where(Store.owner_id == owner_id, Inventory.quantity < 0)
+        )
         if store_id is not None:
             neg_stmt = neg_stmt.where(Inventory.store_id == store_id)
-        negative_count = int(db.scalar(neg_stmt) or 0)
+        negative_count = int(await db.scalar(neg_stmt) or 0)
 
-        # Verify current stock quantities match (sum purchased qty - sum sold qty)
         bought_stmt = (
             select(func.coalesce(func.sum(OperationItem.quantity), 0))
             .join(Operation, OperationItem.operation_id == Operation.id)
-            .where(Operation.operation_type == "purchase")
+            .join(Store, Operation.store_id == Store.id)
+            .where(Store.owner_id == owner_id, Operation.operation_type == "purchase")
         )
         sold_stmt = (
             select(func.coalesce(func.sum(OperationItem.quantity), 0))
             .join(Operation, OperationItem.operation_id == Operation.id)
-            .where(Operation.operation_type == "sale")
+            .join(Store, Operation.store_id == Store.id)
+            .where(Store.owner_id == owner_id, Operation.operation_type == "sale")
         )
-        inv_qty_stmt = select(func.coalesce(func.sum(Inventory.quantity), 0))
+        inv_qty_stmt = (
+            select(func.coalesce(func.sum(Inventory.quantity), 0))
+            .join(Store, Inventory.store_id == Store.id)
+            .where(Store.owner_id == owner_id)
+        )
         if store_id is not None:
             bought_stmt = bought_stmt.where(Operation.store_id == store_id)
             sold_stmt = sold_stmt.where(Operation.store_id == store_id)
             inv_qty_stmt = inv_qty_stmt.where(Inventory.store_id == store_id)
 
-        expected_units = int(db.scalar(bought_stmt) or 0) - int(db.scalar(sold_stmt) or 0)
-        actual_units = int(db.scalar(inv_qty_stmt) or 0)
+        expected_units = int(await db.scalar(bought_stmt) or 0) - int(
+            await db.scalar(sold_stmt) or 0
+        )
+        actual_units = int(await db.scalar(inv_qty_stmt) or 0)
         unit_diff = actual_units - expected_units
         checks.append(
             ReconciliationCheckItem(
@@ -511,7 +622,6 @@ class FinanceService:
         )
 
         # Check 6: Balance Sheet Accounting Identity
-        # Assets (Cash + Inventory) == Equity (Initial Capital + Net Profit - Owner Withdrawals)
         assets = to_money(summary.cash_balance + summary.inventory_value)
         equity = to_money(
             summary.initial_capital + summary.net_profit - summary.owner_withdrawals

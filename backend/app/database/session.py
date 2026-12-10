@@ -1,62 +1,74 @@
-"""SQLAlchemy 2.x PostgreSQL engine, declarative base, and FastAPI session dependency."""
+"""SQLAlchemy 2.x Async PostgreSQL engine, declarative base, and FastAPI AsyncSession dependency."""
 
-from collections.abc import Generator
-import time
-from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import Engine
+import asyncio
+from collections.abc import AsyncGenerator
+import sys
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import mask_database_url, normalize_postgres_url, settings
+
+
+# psycopg 3 async requires SelectorEventLoop on Windows (ProactorEventLoop is unsupported)
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
 class Base(DeclarativeBase):
     """Shared SQLAlchemy Declarative Base for all ORM models."""
 
 
-def create_db_engine(database_url: str | None = None) -> Engine:
-    """Create a PostgreSQL SQLAlchemy 2.x engine configured for Docker & Neon."""
+def create_async_db_engine(database_url: str | None = None) -> AsyncEngine:
+    """Create an async PostgreSQL SQLAlchemy 2.x engine powered by psycopg 3."""
     url = normalize_postgres_url(database_url or settings.database_url)
-    return create_engine(
+    return create_async_engine(
         url,
         future=True,
-        pool_pre_ping=True,   # Safely recovers connections after Neon scale-to-zero or container restarts
-        pool_recycle=300,     # Recycle idle connections every 5 minutes
+        pool_pre_ping=True,
+        pool_recycle=300,
         pool_size=5,
         max_overflow=10,
         echo=False,
     )
 
 
-engine = create_db_engine()
-SessionLocal = sessionmaker(
-    bind=engine,
+async_engine = create_async_db_engine()
+AsyncSessionLocal = async_sessionmaker(
+    bind=async_engine,
+    class_=AsyncSession,
     autocommit=False,
     autoflush=False,
     expire_on_commit=False,
 )
 
 
-def verify_database_connection(
-    target_engine: Engine | None = None,
+async def verify_database_connection(
+    target_engine: AsyncEngine | None = None,
     *,
     retries: int = 5,
     delay_seconds: float = 1.0,
 ) -> None:
-    """Verify PostgreSQL connectivity at startup with clear, credential-safe error reporting."""
-    eng = target_engine or engine
+    """Verify async PostgreSQL connectivity at startup with credential-safe error reporting."""
+    eng = target_engine or async_engine
     safe_target = mask_database_url(str(eng.url))
     last_error: Exception | None = None
 
     for attempt in range(1, retries + 1):
         try:
-            with eng.connect() as conn:
-                conn.execute(text("SELECT 1"))
+            async with eng.connect() as conn:
+                await conn.execute(text("SELECT 1"))
             return
         except OperationalError as exc:
             last_error = exc
             if attempt < retries:
-                time.sleep(delay_seconds)
+                await asyncio.sleep(delay_seconds)
 
     raise RuntimeError(
         f"Unable to connect to PostgreSQL at {safe_target} after {retries} attempts. "
@@ -65,12 +77,22 @@ def verify_database_connection(
     ) from last_error
 
 
-def verify_schema_migrated(target_engine: Engine | None = None) -> None:
+async def verify_schema_migrated(target_engine: AsyncEngine | None = None) -> None:
     """Ensure Alembic migrations have been applied rather than auto-creating tables."""
-    eng = target_engine or engine
-    inspector = inspect(eng)
-    existing_tables = set(inspector.get_table_names())
-    required = {"stores", "products", "operations", "finance_transactions"}
+    eng = target_engine or async_engine
+    async with eng.connect() as conn:
+        existing_tables = await conn.run_sync(
+            lambda sync_conn: set(inspect(sync_conn).get_table_names())
+        )
+    required = {
+        "users",
+        "refresh_tokens",
+        "business_state",
+        "stores",
+        "products",
+        "operations",
+        "finance_transactions",
+    }
     missing = sorted(required - existing_tables)
     if missing:
         raise RuntimeError(
@@ -79,10 +101,13 @@ def verify_schema_migrated(target_engine: Engine | None = None) -> None:
         )
 
 
-def get_db() -> Generator[Session, None, None]:
-    """FastAPI dependency yielding a PostgreSQL database session per HTTP request."""
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+async def dispose_engine(target_engine: AsyncEngine | None = None) -> None:
+    """Dispose the async connection pool cleanly during application shutdown."""
+    eng = target_engine or async_engine
+    await eng.dispose()
+
+
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    """FastAPI async dependency yielding an AsyncSession per HTTP request."""
+    async with AsyncSessionLocal() as session:
+        yield session

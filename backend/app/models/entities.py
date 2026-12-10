@@ -1,4 +1,4 @@
-"""Relational ORM models for Shop Tycoon with strict integrity constraints."""
+"""Relational ORM models for Shop Tycoon with multi-user isolation and strict integrity constraints."""
 
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -23,15 +23,73 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class User(Base):
+    """Registered player account owning isolated stores, game days, and business progression."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    stores: Mapped[list["Store"]] = relationship(
+        back_populates="owner", cascade="all, delete-orphan"
+    )
+    business_state: Mapped["BusinessState | None"] = relationship(
+        back_populates="owner", uselist=False, cascade="all, delete-orphan"
+    )
+    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class RefreshToken(Base):
+    """Persisted refresh token metadata enabling revocation and reuse protection."""
+
+    __tablename__ = "refresh_tokens"
+    __table_args__ = (
+        Index("ix_refresh_tokens_user_revoked", "user_id", "revoked_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    jti: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    user: Mapped["User"] = relationship(back_populates="refresh_tokens")
+
+
 class BusinessState(Base):
-    """Singleton state tracking overall business stage and current simulated day."""
+    """Per-user business progression state tracking stage and current simulated day."""
 
     __tablename__ = "business_state"
     __table_args__ = (
         CheckConstraint("current_day >= 0", name="ck_business_state_day_nonneg"),
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        unique=True,
+        index=True,
+    )
     stage: Mapped[str] = mapped_column(String(30), nullable=False, default="kiosk")
     current_day: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     unlocked_at_shop: Mapped[datetime | None] = mapped_column(
@@ -44,9 +102,11 @@ class BusinessState(Base):
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
 
+    owner: Mapped["User | None"] = relationship(back_populates="business_state")
+
 
 class Store(Base):
-    """A physical retail point (Street Stall, Neighborhood Shop, or Retail Chain Branch)."""
+    """A physical retail point owned by a specific user."""
 
     __tablename__ = "stores"
     __table_args__ = (
@@ -60,6 +120,9 @@ class Store(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     store_type: Mapped[str] = mapped_column(
         String(30), nullable=False, default="kiosk"
@@ -76,6 +139,7 @@ class Store(Base):
         DateTime(timezone=True), nullable=False, default=utcnow
     )
 
+    owner: Mapped["User | None"] = relationship(back_populates="stores")
     inventories: Mapped[list["Inventory"]] = relationship(
         back_populates="store", cascade="all, delete-orphan"
     )
@@ -92,7 +156,7 @@ class Store(Base):
 
 
 class Supplier(Base):
-    """Wholesale supplier providing products for store purchases."""
+    """Shared wholesale supplier catalog providing products for store purchases."""
 
     __tablename__ = "suppliers"
 
@@ -110,7 +174,7 @@ class Supplier(Base):
 
 
 class Product(Base):
-    """Catalog product with baseline purchase and selling prices."""
+    """Catalog product (owner_id IS NULL = global starter catalog; owner_id = user's custom product)."""
 
     __tablename__ = "products"
     __table_args__ = (
@@ -118,12 +182,17 @@ class Product(Base):
             "base_purchase_price > 0", name="ck_products_purchase_price_pos"
         ),
         CheckConstraint("base_selling_price > 0", name="ck_products_selling_price_pos"),
+        UniqueConstraint("owner_id", "sku", name="uq_products_owner_sku"),
+        UniqueConstraint("owner_id", "name", name="uq_products_owner_name"),
         Index("ix_products_category", "category"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    sku: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
-    name: Mapped[str] = mapped_column(String(120), nullable=False, unique=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    sku: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     category: Mapped[str] = mapped_column(String(60), nullable=False)
     icon: Mapped[str] = mapped_column(String(32), nullable=False, default="package")
@@ -172,10 +241,11 @@ class Inventory(Base):
 
 
 class GameDay(Base):
-    """Summary record for each simulated business day."""
+    """Summary record for each simulated business day belonging to a user."""
 
     __tablename__ = "game_days"
     __table_args__ = (
+        UniqueConstraint("owner_id", "day_number", name="uq_game_days_owner_day"),
         CheckConstraint("day_number >= 1", name="ck_game_days_number_pos"),
         CheckConstraint("total_customers >= 0", name="ck_game_days_customers_nonneg"),
         CheckConstraint("successful_sales >= 0", name="ck_game_days_sales_nonneg"),
@@ -183,7 +253,10 @@ class GameDay(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    day_number: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    day_number: Mapped[int] = mapped_column(Integer, nullable=False)
     seed: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_customers: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     successful_sales: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -206,7 +279,7 @@ class GameDay(Base):
 
 
 class Operation(Base):
-    """Immutable audit log of every store business event (purchase, sale, expense, withdrawal, capital)."""
+    """Immutable audit log of every store business event."""
 
     __tablename__ = "operations"
     __table_args__ = (
@@ -247,7 +320,7 @@ class Operation(Base):
 
 
 class OperationItem(Base):
-    """Line item belonging to a purchase or sale operation with immutable price/cost/stock snapshots."""
+    """Line item belonging to a purchase or sale operation with immutable snapshots."""
 
     __tablename__ = "operation_items"
     __table_args__ = (

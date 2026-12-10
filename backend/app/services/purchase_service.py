@@ -1,8 +1,9 @@
-"""PurchaseService: atomic supplier purchases with balance validation and weighted average cost."""
+"""Async PurchaseService: atomic supplier purchases with FOR UPDATE row locking and weighted average cost."""
 
 from decimal import Decimal
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
 from app.core.decimal_utils import ZERO, to_money, to_unit_cost
 from app.core.exceptions import AppError, InsufficientFundsError, NotFoundError
@@ -20,13 +21,14 @@ from app.services.finance_service import FinanceService
 
 
 class PurchaseService:
-    """Executes atomic inventory purchases and updates cash ledger and weighted average costs."""
+    """Executes atomic inventory purchases with store & sorted-inventory PostgreSQL row locks."""
 
     @classmethod
-    def execute_purchase(
+    async def execute_purchase(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
+        owner_id: int,
         store_id: int,
         items: list[LineItemInput],
         supplier_id: int | None = None,
@@ -38,25 +40,25 @@ class PurchaseService:
         if not items:
             raise AppError("A purchase must include at least one product.")
 
-        store = db.get(Store, store_id)
-        if store is None:
-            raise NotFoundError(f"Store #{store_id} was not found.")
-        if store.status != "active":
-            raise AppError(f"Store '{store.name}' is inactive and cannot receive purchases.")
-
-        if supplier_id is not None and db.get(Supplier, supplier_id) is None:
+        if supplier_id is not None and await db.get(Supplier, supplier_id) is None:
             raise NotFoundError(f"Supplier #{supplier_id} was not found.")
 
-        # Validate every product and compute total cost before modifying any database state
+        # Validate every product (must be global or owned by this user) before locking
         prepared_lines: list[tuple[Product, int, Decimal, Decimal]] = []
         total_cost = ZERO
         resolved_supplier_id = supplier_id
+        product_ids_set: set[int] = set()
 
         for line in items:
             if line.quantity <= 0:
                 raise AppError("Purchase quantity must be greater than zero.")
 
-            product = db.get(Product, line.product_id)
+            product = await db.scalar(
+                select(Product).where(
+                    Product.id == line.product_id,
+                    or_(Product.owner_id.is_(None), Product.owner_id == owner_id),
+                )
+            )
             if product is None:
                 raise NotFoundError(f"Product #{line.product_id} was not found.")
             if not product.is_active:
@@ -73,28 +75,63 @@ class PurchaseService:
             line_total = to_money(unit_price * line.quantity)
             total_cost = to_money(total_cost + line_total)
             prepared_lines.append((product, line.quantity, unit_price, line_total))
+            product_ids_set.add(product.id)
 
             if resolved_supplier_id is None and product.supplier_id is not None:
                 resolved_supplier_id = product.supplier_id
 
-        balance_before = FinanceService.get_cash_balance(db, store_id)
-        if balance_before < total_cost:
-            raise InsufficientFundsError(
-                f"Not enough cash in {store.name} to complete this purchase. "
-                f"Available balance: ${balance_before}, order cost: ${total_cost}.",
-                available=str(balance_before),
-                required=str(total_cost),
-            )
-
-        balance_after = to_money(balance_before - total_cost)
-        desc = (
-            description.strip()
-            if description and description.strip()
-            else f"Supplier delivery ({len(prepared_lines)} item line(s)) for {store.name}"
-        )
+        sorted_product_ids = sorted(product_ids_set)
 
         try:
-            with db.begin_nested():
+            async with db.begin_nested():
+                # 1. Lock the owned store row to serialize concurrent cash-balance checks
+                store = await db.scalar(
+                    select(Store)
+                    .where(Store.id == store_id, Store.owner_id == owner_id)
+                    .with_for_update()
+                )
+                if store is None:
+                    raise NotFoundError(f"Store #{store_id} was not found.")
+                if store.status != "active":
+                    raise AppError(
+                        f"Store '{store.name}' is inactive and cannot receive purchases."
+                    )
+
+                # 2. Lock existing inventory rows in consistent product_id ASC order (prevents deadlocks)
+                locked_invs = (
+                    await db.scalars(
+                        select(Inventory)
+                        .where(
+                            Inventory.store_id == store.id,
+                            Inventory.product_id.in_(sorted_product_ids),
+                        )
+                        .order_by(Inventory.product_id.asc())
+                        .with_for_update()
+                    )
+                ).all()
+                inv_by_product: dict[int, Inventory] = {
+                    inv.product_id: inv for inv in locked_invs
+                }
+
+                # 3. Verify live cash balance under the store lock
+                balance_before = await FinanceService.get_cash_balance(
+                    db, owner_id=owner_id, store_id=store.id
+                )
+                if balance_before < total_cost:
+                    raise InsufficientFundsError(
+                        f"Not enough cash in {store.name} to complete this purchase. "
+                        f"Available balance: ${balance_before}, order cost: ${total_cost}.",
+                        available=str(balance_before),
+                        required=str(total_cost),
+                    )
+
+                balance_after = to_money(balance_before - total_cost)
+                desc = (
+                    description.strip()
+                    if description and description.strip()
+                    else f"Supplier delivery ({len(prepared_lines)} item line(s)) for {store.name}"
+                )
+
                 op = Operation(
                     store_id=store.id,
                     game_day_id=game_day_id,
@@ -107,15 +144,10 @@ class PurchaseService:
                     description=desc,
                 )
                 db.add(op)
-                db.flush()
+                await db.flush()
 
                 for product, qty, unit_price, line_total in prepared_lines:
-                    inv = db.scalar(
-                        select(Inventory).where(
-                            Inventory.store_id == store.id,
-                            Inventory.product_id == product.id,
-                        )
-                    )
+                    inv = inv_by_product.get(product.id)
                     if inv is None:
                         inv = Inventory(
                             store_id=store.id,
@@ -124,12 +156,12 @@ class PurchaseService:
                             avg_unit_cost=Decimal("0.0000"),
                         )
                         db.add(inv)
-                        db.flush()
+                        await db.flush()
+                        inv_by_product[product.id] = inv
 
                     stock_before = inv.quantity
                     stock_after = stock_before + qty
 
-                    # Weighted average inventory cost update
                     prev_value = Decimal(stock_before) * Decimal(inv.avg_unit_cost)
                     new_value = prev_value + (Decimal(qty) * unit_price)
                     inv.quantity = stock_after
@@ -157,16 +189,16 @@ class PurchaseService:
                         description=desc,
                     )
                 )
-                db.flush()
+                await db.flush()
 
             if commit:
-                db.commit()
+                await db.commit()
         except Exception:
             if commit:
-                db.rollback()
+                await db.rollback()
             raise
 
-        return db.scalar(
+        result = await db.execute(
             select(Operation)
             .options(
                 joinedload(Operation.store),
@@ -176,3 +208,4 @@ class PurchaseService:
             )
             .where(Operation.id == op.id)
         )
+        return result.unique().scalar_one()

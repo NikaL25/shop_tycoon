@@ -1,9 +1,10 @@
-"""SalesService: atomic multi-item sales with strict stock checks and COGS snapshots."""
+"""Async SalesService: atomic multi-item sales protected by PostgreSQL SELECT ... FOR UPDATE."""
 
 from collections import defaultdict
 from decimal import Decimal
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
 from app.core.decimal_utils import ZERO, to_money, to_unit_cost
 from app.core.exceptions import AppError, InsufficientStockError, NotFoundError
@@ -20,13 +21,14 @@ from app.services.finance_service import FinanceService
 
 
 class SalesService:
-    """Executes atomic customer sales; aborts completely if any item lacks stock."""
+    """Executes atomic customer sales using pessimistic row locks ordered by product_id ASC."""
 
     @classmethod
-    def execute_sale(
+    async def execute_sale(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
+        owner_id: int,
         store_id: int,
         items: list[LineItemInput],
         description: str | None = None,
@@ -37,13 +39,7 @@ class SalesService:
         if not items:
             raise AppError("A sale must include at least one product.")
 
-        store = db.get(Store, store_id)
-        if store is None:
-            raise NotFoundError(f"Store #{store_id} was not found.")
-        if store.status != "active":
-            raise AppError(f"Store '{store.name}' is inactive and cannot process sales.")
-
-        # Phase 1: Validate ALL products and aggregate requested stock BEFORE any mutation
+        # Validate product existence, ownership scope, and aggregate total requested quantities
         requested_by_product: dict[int, int] = defaultdict(int)
         products_map: dict[int, Product] = {}
         prepared_lines: list[tuple[Product, int, Decimal, Decimal]] = []
@@ -53,7 +49,14 @@ class SalesService:
             if line.quantity <= 0:
                 raise AppError("Sale quantity must be greater than zero.")
 
-            product = products_map.get(line.product_id) or db.get(Product, line.product_id)
+            product = products_map.get(line.product_id)
+            if product is None:
+                product = await db.scalar(
+                    select(Product).where(
+                        Product.id == line.product_id,
+                        or_(Product.owner_id.is_(None), Product.owner_id == owner_id),
+                    )
+                )
             if product is None:
                 raise NotFoundError(f"Product #{line.product_id} was not found.")
             if not product.is_active:
@@ -73,39 +76,63 @@ class SalesService:
             requested_by_product[product.id] += line.quantity
             prepared_lines.append((product, line.quantity, unit_price, line_total))
 
-        # Check stock availability for every product in the sale
-        inventories_map: dict[int, Inventory] = {}
-        for product_id, needed_qty in requested_by_product.items():
-            inv = db.scalar(
-                select(Inventory).where(
-                    Inventory.store_id == store.id,
-                    Inventory.product_id == product_id,
-                )
-            )
-            available = inv.quantity if inv is not None else 0
-            if available < needed_qty:
-                prod_name = products_map[product_id].name
-                raise InsufficientStockError(
-                    f"Not enough stock of '{prod_name}' in {store.name}. "
-                    f"Available: {available}, requested: {needed_qty}. Sale cancelled.",
-                    product_name=prod_name,
-                    available=available,
-                    requested=needed_qty,
-                )
-            assert inv is not None
-            inventories_map[product_id] = inv
+        sorted_product_ids = sorted(requested_by_product.keys())
 
-        balance_before = FinanceService.get_cash_balance(db, store.id)
-        balance_after = to_money(balance_before + total_revenue)
-        desc = (
-            description.strip()
-            if description and description.strip()
-            else f"Customer sale ({len(prepared_lines)} item line(s)) at {store.name}"
-        )
-
-        # Phase 2: Perform all database writes inside a single atomic savepoint
         try:
-            with db.begin_nested():
+            async with db.begin_nested():
+                # 1. Verify store belongs to current user and is active
+                store = await db.scalar(
+                    select(Store).where(Store.id == store_id, Store.owner_id == owner_id)
+                )
+                if store is None:
+                    raise NotFoundError(f"Store #{store_id} was not found.")
+                if store.status != "active":
+                    raise AppError(
+                        f"Store '{store.name}' is inactive and cannot process sales."
+                    )
+
+                # 2. Pessimistically lock all target Inventory rows sorted by product_id ASC (deadlock-safe)
+                locked_invs = (
+                    await db.scalars(
+                        select(Inventory)
+                        .where(
+                            Inventory.store_id == store.id,
+                            Inventory.product_id.in_(sorted_product_ids),
+                        )
+                        .order_by(Inventory.product_id.asc())
+                        .with_for_update()
+                    )
+                ).all()
+                inventories_map: dict[int, Inventory] = {
+                    inv.product_id: inv for inv in locked_invs
+                }
+
+                # 3. Verify live stock availability AFTER acquiring row locks
+                for product_id in sorted_product_ids:
+                    needed_qty = requested_by_product[product_id]
+                    inv = inventories_map.get(product_id)
+                    available = inv.quantity if inv is not None else 0
+                    if available < needed_qty:
+                        prod_name = products_map[product_id].name
+                        raise InsufficientStockError(
+                            f"Not enough stock of '{prod_name}' in {store.name}. "
+                            f"Available: {available}, requested: {needed_qty}. Sale cancelled.",
+                            product_name=prod_name,
+                            available=available,
+                            requested=needed_qty,
+                        )
+
+                # 4. Calculate financial balances and perform all writes atomically
+                balance_before = await FinanceService.get_cash_balance(
+                    db, owner_id=owner_id, store_id=store.id
+                )
+                balance_after = to_money(balance_before + total_revenue)
+                desc = (
+                    description.strip()
+                    if description and description.strip()
+                    else f"Customer sale ({len(prepared_lines)} item line(s)) at {store.name}"
+                )
+
                 op = Operation(
                     store_id=store.id,
                     game_day_id=game_day_id,
@@ -117,7 +144,7 @@ class SalesService:
                     description=desc,
                 )
                 db.add(op)
-                db.flush()
+                await db.flush()
 
                 for product, qty, unit_price, line_total in prepared_lines:
                     inv = inventories_map[product.id]
@@ -131,7 +158,6 @@ class SalesService:
                             requested=qty,
                         )
 
-                    # Snapshot unit cost at time of sale so future price changes never mutate history
                     cost_snapshot = (
                         to_unit_cost(inv.avg_unit_cost)
                         if Decimal(inv.avg_unit_cost) > ZERO
@@ -164,16 +190,16 @@ class SalesService:
                         description=desc,
                     )
                 )
-                db.flush()
+                await db.flush()
 
             if commit:
-                db.commit()
+                await db.commit()
         except Exception:
             if commit:
-                db.rollback()
+                await db.rollback()
             raise
 
-        return db.scalar(
+        result = await db.execute(
             select(Operation)
             .options(
                 joinedload(Operation.store),
@@ -183,3 +209,4 @@ class SalesService:
             )
             .where(Operation.id == op.id)
         )
+        return result.unique().scalar_one()

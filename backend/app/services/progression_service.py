@@ -1,9 +1,9 @@
-"""ProgressionService: business growth from Street Stall -> Neighborhood Shop -> Retail Chain."""
+"""Async ProgressionService: per-user business growth from Street Stall -> Neighborhood Shop -> Retail Chain."""
 
 from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.decimal_utils import ZERO, to_money
 from app.core.exceptions import BusinessRuleError
@@ -78,7 +78,7 @@ def _pct(current: Decimal | int, target: Decimal | int) -> int:
 
 
 class ProgressionService:
-    """Tracks business milestones, unlocks new stages, and aggregates multi-store analytics."""
+    """Tracks per-user business milestones, unlocks stages, and aggregates multi-store analytics."""
 
     @staticmethod
     def _build_conditions(
@@ -134,15 +134,24 @@ class ProgressionService:
         ]
 
     @classmethod
-    def get_status(cls, db: Session) -> ProgressionStatusResponse:
-        state = db.get(BusinessState, 1)
+    async def get_status(
+        cls, db: AsyncSession, *, owner_id: int
+    ) -> ProgressionStatusResponse:
+        state = await db.scalar(
+            select(BusinessState).where(BusinessState.owner_id == owner_id)
+        )
         if state is None:
-            state = BusinessState(id=1, stage="kiosk", current_day=0)
+            state = BusinessState(owner_id=owner_id, stage="kiosk", current_day=0)
             db.add(state)
-            db.commit()
+            await db.commit()
 
-        summary = FinanceService.get_summary(db, store_id=None)
-        stores_count = int(db.scalar(select(func.count(Store.id))) or 0)
+        summary = await FinanceService.get_summary(db, owner_id=owner_id, store_id=None)
+        stores_count = int(
+            await db.scalar(
+                select(func.count(Store.id)).where(Store.owner_id == owner_id)
+            )
+            or 0
+        )
         stage_idx = STAGE_ORDER.index(state.stage) if state.stage in STAGE_ORDER else 0
 
         shop_conds = cls._build_conditions(
@@ -222,10 +231,14 @@ class ProgressionService:
         )
 
     @classmethod
-    def upgrade_stage(cls, db: Session) -> ProgressionStatusResponse:
-        status_info = cls.get_status(db)
+    async def upgrade_stage(
+        cls, db: AsyncSession, *, owner_id: int
+    ) -> ProgressionStatusResponse:
+        status_info = await cls.get_status(db, owner_id=owner_id)
         if status_info.next_stage is None:
-            raise BusinessRuleError("You have already reached the highest business stage (Retail Chain).")
+            raise BusinessRuleError(
+                "You have already reached the highest business stage (Retail Chain)."
+            )
         if not status_info.can_upgrade:
             next_stage_obj = next(
                 s for s in status_info.stages if s.stage == status_info.next_stage
@@ -236,11 +249,18 @@ class ProgressionService:
                 f"Still needed: {', '.join(unmet)}."
             )
 
-        state = db.get(BusinessState, 1)
+        state = await db.scalar(
+            select(BusinessState).where(BusinessState.owner_id == owner_id)
+        )
         assert state is not None
         now = datetime.now(timezone.utc)
 
-        first_store = db.scalar(select(Store).order_by(Store.id.asc()).limit(1))
+        first_store = await db.scalar(
+            select(Store)
+            .where(Store.owner_id == owner_id)
+            .order_by(Store.id.asc())
+            .limit(1)
+        )
         if status_info.next_stage == "shop":
             state.stage = "shop"
             state.unlocked_at_shop = now
@@ -256,12 +276,20 @@ class ProgressionService:
                 first_store.level = 3
                 first_store.daily_operating_cost = Decimal("45.00")
 
-        db.commit()
-        return cls.get_status(db)
+        await db.commit()
+        return await cls.get_status(db, owner_id=owner_id)
 
     @staticmethod
-    def get_network_analytics(db: Session) -> NetworkAnalyticsResponse:
-        stores = db.scalars(select(Store).order_by(Store.id.asc())).all()
+    async def get_network_analytics(
+        db: AsyncSession, *, owner_id: int
+    ) -> NetworkAnalyticsResponse:
+        stores = (
+            await db.scalars(
+                select(Store)
+                .where(Store.owner_id == owner_id)
+                .order_by(Store.id.asc())
+            )
+        ).all()
         rows: list[StoreNetworkRow] = []
 
         total_cash = ZERO
@@ -271,9 +299,11 @@ class ProgressionService:
         total_withdrawals = ZERO
 
         for store in stores:
-            s = FinanceService.get_summary(db, store.id)
+            s = await FinanceService.get_summary(
+                db, owner_id=owner_id, store_id=store.id
+            )
             units = int(
-                db.scalar(
+                await db.scalar(
                     select(func.coalesce(func.sum(Inventory.quantity), 0)).where(
                         Inventory.store_id == store.id
                     )

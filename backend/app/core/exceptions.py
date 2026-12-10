@@ -25,6 +25,26 @@ class AppError(Exception):
         self.details = details or {}
 
 
+class UnauthorizedError(AppError):
+    def __init__(self, message: str = "Authentication required.", details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message,
+            code="UNAUTHORIZED",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            details=details,
+        )
+
+
+class ForbiddenError(AppError):
+    def __init__(self, message: str = "You do not have permission to perform this action.", details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message,
+            code="FORBIDDEN",
+            status_code=status.HTTP_403_FORBIDDEN,
+            details=details,
+        )
+
+
 class NotFoundError(AppError):
     def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
         super().__init__(
@@ -75,7 +95,7 @@ class InsufficientStockError(AppError):
         super().__init__(
             message,
             code="INSUFFICIENT_STOCK",
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_409_CONFLICT,
             details=details,
         )
 
