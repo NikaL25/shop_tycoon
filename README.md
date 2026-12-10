@@ -1,32 +1,32 @@
 # Shop Tycoon — From Stall to Retail Chain
 
-Full-stack retail management simulator built from scratch with **Python 3.12+ / FastAPI / SQLAlchemy 2.x / SQLite** on the backend and **React / TypeScript / Vite / Tailwind CSS / TanStack Query / Recharts** on the frontend.
+Full-stack retail management simulator built with **Python 3.12+ / FastAPI / SQLAlchemy 2.x / PostgreSQL 16 (`psycopg 3`) / Alembic** on the backend and a classic **Vite + React 18 + TypeScript + Tailwind CSS + TanStack Query + Recharts** architecture on the frontend.
 
-The player starts with a small **Street Stall**, manages wholesale deliveries, customer sales, cash flow, accrual profit, automated restocking rules, and statistical demand forecasting, then expands into a **Neighborhood Shop** and a multi-branch **Retail Chain**.
+Supports **Docker Compose PostgreSQL 16** for local development and **Neon Cloud PostgreSQL** (with SSL and pooled/direct endpoints) via a single `DATABASE_URL` environment configuration.
 
-> **UI Language:** The web application interface is written in clear, friendly English (B1–B2 level). Technical architecture and interview preparation guides are located in [`docs/`](docs/).
+> **UI Language:** The web application interface is written in clear, friendly English (B1–B2 level). Technical architecture, migration reports, and interview preparation guides are located in [`docs/`](docs/).
 
 ---
 
 ## Key Features
 
 - **Interactive Evolving Store World:** Isometric SVG store scene that physically transforms across Stage 1 (Street Stall), Stage 2 (Neighborhood Shop), and Stage 3 (Retail Chain Flagship), displaying live shelf quantities, low-stock warnings, storage room pallets, and animated shoppers.
-- **Exact Financial Accounting (`Decimal`):**
+- **Exact Financial Accounting (`Decimal` / `NUMERIC`):**
   - Strictly separates **Cash Flow** from **Accrual Profit (P&L)**.
   - Purchasing inventory moves cash into Inventory Value (asset swap, not an immediate loss); **Cost of Goods Sold (COGS)** is recorded only when items are sold using immutable historical `unit_cost_snapshot` values.
   - **Owner Withdrawals** are tracked as a separate ledger transaction and never reduce Net Profit.
   - **6-Point Live Financial Reconciliation Audit** verifies Initial Capital, Cash Ledger Sum, Sales Revenue vs Line Items, COGS Integrity, Zero Negative Stock, and the Accounting Equation (`Cash + Inventory = Initial Capital + Net Profit - Owner Withdrawals`).
-- **Atomic Purchases & Sales:** Multi-item purchases and sales run inside database transactions. Insufficient funds abort purchases cleanly; insufficient stock on any single item aborts the entire sale with zero partial mutations.
-- **Reproducible Game Day Simulation:** Seed-based customer traffic generator routing every simulated purchase through `SalesService` (never bypassing business logic) and charging daily store operating costs safely.
+- **Atomic Purchases & Sales:** Multi-item purchases and sales run inside PostgreSQL transactions. Insufficient funds abort purchases cleanly; insufficient stock on any single item aborts the entire sale with zero partial mutations.
+- **Reproducible Game Day Simulation:** Seed-based customer traffic generator routing every simulated purchase through `SalesService` and charging daily store operating costs safely.
 - **Auto-Reorder Automation:** Configurable low-stock rules (`stock < minimum_quantity → reorder_quantity`) that execute real purchases through `PurchaseService`, guard against duplicate triggers, and log `EXECUTED` / `FAILED` outcomes with exact failure reasons.
-- **Transparent Demand Adaptation:** Exponential smoothing (`D_new = alpha * A + (1 - alpha) * D_old`, default `alpha = 0.30`) persisted in the database with full history and non-destructive reset to baseline. Historical sales are never altered.
+- **Transparent Demand Adaptation:** Exponential smoothing (`D_new = alpha * A + (1 - alpha) * D_old`, default `alpha = 0.30`) persisted in PostgreSQL with full history and non-destructive reset to baseline. Historical sales are never altered.
 - **Multi-Store Progression:** Unlock up to 5 independent branches in Stage 3, each with isolated cash balance, inventory, operations, automation rules, and demand profiles, plus combined Network Analytics.
 
 ---
 
 ## Screenshots
 
-| Command Center Dashboard | Interactive Store World (Lvl 2 Shop) |
+| Command Center Dashboard (PostgreSQL Live) | Interactive Store World (Lvl 2 Shop) |
 |---|---|
 | ![Dashboard](screenshots/01_dashboard.png) | ![Store World](screenshots/02_store_world.png) |
 
@@ -46,105 +46,216 @@ The player starts with a small **Street Stall**, manages wholesale deliveries, c
 
 ## Tech Stack
 
-- **Backend:** Python 3.12+, FastAPI, SQLAlchemy 2.x, Pydantic v2, Alembic, SQLite, Pytest, `Decimal`
-- **Frontend:** React 18, TypeScript, Vite, Tailwind CSS v4, TanStack Query v5, Recharts, Lucide React
-- **API Documentation:** Built-in Swagger UI (`/docs`) and OpenAPI 3.1 (`/openapi.json`)
-- **External Services:** None required. Runs 100% locally for free with zero Docker or paid cloud dependencies.
+- **Backend:** Python 3.12+, FastAPI, SQLAlchemy 2.x, `psycopg 3` (`psycopg[binary]`), Pydantic v2, Alembic, Pytest, `Decimal`
+- **Database:** PostgreSQL 16 (Docker locally + Neon Cloud PostgreSQL ready)
+- **Frontend:** React 18, TypeScript 5, Vite 6, Tailwind CSS v4, TanStack Query v5, Recharts, Lucide React
+- **Infrastructure:** Docker Compose (persistent named volume `shop_tycoon_pgdata`, healthchecks)
+- **API Docs:** Built-in Swagger UI (`/docs`) and OpenAPI 3.1 (`/openapi.json`)
+
+---
+
+## Project Structure
+
+### Frontend (Classic Vite + React + TypeScript)
+```text
+frontend/
+├── index.html
+├── package.json
+├── tsconfig.json
+├── tsconfig.app.json
+├── tsconfig.node.json
+├── vite.config.ts
+└── src/
+    ├── main.tsx                    # React root entry point (mounts <App /> into #root)
+    ├── App.tsx                     # Root composition (QueryClientProvider, ToastProvider, AppLayout)
+    ├── App.css                     # App-level animations
+    ├── index.css                   # Tailwind CSS v4 & base styles
+    ├── vite-env.d.ts               # Vite environment typings
+    ├── components/
+    │   ├── common/ToastProvider.tsx
+    │   ├── layout/AppLayout.tsx
+    │   ├── store/StoreWorldCanvas.tsx
+    │   └── ui/ui.tsx
+    ├── pages/                      # 10 feature pages
+    ├── hooks/useShopData.ts        # TanStack Query hooks
+    ├── services/api.ts             # Typed REST API client (never talks to DB directly)
+    ├── types/api.ts                # Shared API contracts
+    └── utils/format.ts             # Currency, date, and label formatters
+```
+
+### Backend (FastAPI + SQLAlchemy 2.x + PostgreSQL)
+```text
+backend/
+├── alembic.ini
+├── alembic/                        # PostgreSQL schema migrations
+├── Dockerfile
+├── requirements.txt
+├── .env.example
+├── scripts/
+│   └── migrate_sqlite_to_postgres.py
+├── tests/                          # Pytest suite running against PostgreSQL (shop_tycoon_test)
+└── app/
+    ├── main.py                     # FastAPI app + startup DB/schema verification
+    ├── api/                        # Versioned REST routers (/api/v1/*)
+    ├── core/                       # Env config (Docker & Neon), Decimal utils, error handlers
+    ├── database/                   # PostgreSQL SQLAlchemy Engine, SessionLocal, seed
+    ├── models/                     # 13 SQLAlchemy 2.x ORM models
+    ├── schemas/                    # Pydantic v2 request/response schemas
+    └── services/                   # Business logic services
+```
 
 ---
 
 ## Prerequisites
 
-- **Python** 3.12+ (tested on Python 3.13)
-- **Node.js** 20+ & **npm** 10+
+- **Docker Desktop** (or Docker Engine + Docker Compose v2)
+- **Python 3.12+** (tested on Python 3.13)
+- **Node.js 20+** & **npm 10+**
 - **Git**
 
 ---
 
-## Quick Start (Installation & Running)
+## Setup & Running Locally (Docker PostgreSQL 16)
 
-### 1. Backend Setup & Database Migrations
+### 1. Start PostgreSQL 16 in Docker
+
+```powershell
+# Optional: copy .env.example to .env if you want custom credentials or port
+copy .env.example .env
+
+# Start PostgreSQL 16 with persistent Docker volume (shop_tycoon_pgdata)
+docker compose up -d db
+
+# Verify container status is (healthy)
+docker compose ps
+```
+
+**Stopping PostgreSQL safely (keeps all data intact):**
+```powershell
+docker compose down
+```
+
+> **Warning:** Never run `docker compose down -v` unless you intentionally want to permanently erase the `shop_tycoon_pgdata` Docker volume and all database data.
+
+*(Optional: you can also run the backend inside Docker via `docker compose --profile full up -d --build`, where the container connects to hostname `db:5432` automatically.)*
+
+### 2. Configure Backend `.env` & Install Dependencies
 
 ```powershell
 cd backend
+copy .env.example .env
+# Edit backend/.env so DATABASE_URL matches your Docker credentials/port:
+# DATABASE_URL=postgresql+psycopg://shop_user:shop_password@localhost:5432/shop_tycoon
+
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1        # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-
-# Apply Alembic migrations (creates shop_tycoon.db)
-alembic upgrade head
-
-# Start FastAPI server (seeds initial Sunrise Corner Stall automatically on first launch)
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-- API Base URL: `http://127.0.0.1:8000/api/v1`
+### 3. Apply Alembic Migrations to PostgreSQL
+
+```powershell
+cd backend
+alembic upgrade head
+```
+
+### 4. (Optional) Migrate Existing SQLite Data to PostgreSQL
+
+If you have existing data in `backend/shop_tycoon.db`:
+
+```powershell
+cd backend
+# Step 1: Dry-run validation (reads SQLite read-only, writes nothing)
+python scripts/migrate_sqlite_to_postgres.py --dry-run
+
+# Step 2: Execute transactional migration + sequence sync + verification report
+python scripts/migrate_sqlite_to_postgres.py
+```
+
+The script preserves exact primary keys, foreign keys, `Decimal` values, UTC timestamps, synchronizes PostgreSQL sequences, refuses duplicate imports, and generates [`docs/DATABASE_MIGRATION_REPORT.md`](docs/DATABASE_MIGRATION_REPORT.md).
+
+### 5. Start Backend & Frontend
+
+**Terminal 1 — Backend:**
+```powershell
+cd backend
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+- API: `http://127.0.0.1:8000/api/v1`
 - Swagger UI: `http://127.0.0.1:8000/docs`
 
-### 2. Frontend Setup
-
-In a second terminal:
-
+**Terminal 2 — Frontend:**
 ```powershell
 cd frontend
 npm install
 npm run dev
 ```
-
-- Web App URL: `http://127.0.0.1:5173`
-
-*(The Vite dev server proxies `/api/*` requests directly to `http://127.0.0.1:8000`.)*
+- Web App: `http://127.0.0.1:5173`
 
 ---
 
-## Running Automated Tests
+## Connecting to Neon Cloud PostgreSQL
 
-All backend tests run against an isolated temporary SQLite database per test (`tmp_path`) and never touch your local game database:
+Neon is a managed serverless PostgreSQL cloud platform — do **not** run Neon inside Docker. Switch your backend to Neon purely via `backend/.env` with zero code changes:
+
+1. Create a free project in the [Neon Console](https://console.neon.tech).
+2. Copy BOTH connection strings from your Neon project dashboard:
+   - **Pooled connection string** (hostname contains `-pooler`) → set as `DATABASE_URL` for application traffic.
+   - **Direct (unpooled) connection string** (no `-pooler`) → set as `DATABASE_URL_UNPOOLED` for Alembic migrations and bulk data migration.
+3. Update `backend/.env`:
+   ```env
+   DATABASE_URL=postgresql+psycopg://<user>:<password>@<endpoint>-pooler.<region>.aws.neon.tech/<dbname>?sslmode=require
+   DATABASE_URL_UNPOOLED=postgresql+psycopg://<user>:<password>@<endpoint>.<region>.aws.neon.tech/<dbname>?sslmode=require
+   APP_ENV=production
+   DEBUG=false
+   ```
+   *(Standard `postgresql://` strings pasted straight from Neon are automatically normalized to `postgresql+psycopg://` with `sslmode=require` by `app/core/config.py`.)*
+4. Apply Alembic migrations against Neon (automatically uses `DATABASE_URL_UNPOOLED`):
+   ```powershell
+   cd backend
+   alembic upgrade head
+   ```
+5. Optionally copy local data into Neon using the same migration script, then start `uvicorn app.main:app`.
+
+> **Note:** Credentials for a live Neon account were not provided in this workspace, so Neon integration is configured, unit-tested (`test_postgres_url_validation_and_neon_ssl`), and ready for immediate connection once you supply your Neon URLs in `backend/.env`.
+
+---
+
+## Running Automated Tests (PostgreSQL)
+
+Pytest runs against an isolated PostgreSQL test database (`shop_tycoon_test`, created and migrated via Alembic automatically) so your primary `shop_tycoon` database is never affected:
 
 ```powershell
 cd backend
 .\.venv\Scripts\pytest.exe -v       # macOS/Linux: pytest -v
 ```
 
-Test coverage includes purchases, sales, insufficient funds rollback, multi-item sale atomicity, COGS snapshot immutability, owner withdrawal separation, 6-point financial reconciliation, seeded simulation reproducibility, automation execution & failure logs, demand adaptation & non-destructive reset, persistence across restarts, search/filter/sort/pagination, business progression, and multi-store isolation.
-
----
-
-## 3–5 Minute Demo Walkthrough
-
-You can explore the app directly in the browser or run the reproducible walkthrough script against a running backend:
-
+Frontend production typecheck & build:
 ```powershell
-# With backend running on http://127.0.0.1:8000:
-.\backend\.venv\Scripts\python.exe scripts\demo.py
+cd frontend
+npx tsc -b
+npm run build
 ```
 
-### Manual Verification Steps in the UI
-1. **Launch & Starting Capital:** Open `http://127.0.0.1:5173` — see **Sunrise Corner Stall**, initial capital `$1,500.00`, starter stock, and live visual shelves.
-2. **Receive Delivery:** Open **Suppliers**, add `+10` Artisan Coffee and `+10` Crispy Potato Chips, click **Confirm & Receive Delivery** — watch cash decrease and stock increase immediately.
-3. **Direct Sale:** Open **Sales & Sim**, add items to the customer basket, and complete a sale (also try ordering more than available stock to observe the atomic stock guard).
-4. **Configure Automation:** Open **Automation**, create a rule (`Artisan Coffee < 15 → reorder 30`), and test **Run Rules Check Now**.
-5. **Simulate Multiple Days:** On **Dashboard** or **Sales & Sim**, enter seed `2026` and simulate `5` days — observe visitors, sales, missed demand, daily rent, and automatic restocking.
-6. **Adapt Demand:** Open **Demand**, click **Adapt Forecasts Now** (`alpha = 0.30`), inspect the baseline vs adapted bar chart and reason log, then optionally test **Reset Baseline** (past sales remain untouched).
-7. **Finance & Reconciliation:** Open **Finance**, click **Take Owner Payout** (`$50.00`), verify Owner Withdrawals appear separately from Net Profit, and inspect the **Financial Reconciliation Audit** (`ALL CHECKS PASSED`).
-8. **Grow Business:** Open **Growth**, click **Upgrade to Neighborhood Shop**, then continue to **Retail Chain** to open independent store branches and compare them in **Retail Network Analytics**.
-9. **Verify Persistence:** Restart the `uvicorn` process and refresh the browser — all stores, balances, stock, rules, and operations remain intact.
+---
+
+## Troubleshooting Common Issues
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `FATAL: password authentication failed for user "shop_user"` on `localhost:5432` | A native PostgreSQL service on Windows/macOS is already listening on port `5432`, intercepting connections meant for Docker. | Set `POSTGRES_PORT=5433` in root `.env`, run `docker compose up -d db`, and point `DATABASE_URL` in `backend/.env` to `localhost:5433`. |
+| `Unable to connect to PostgreSQL...` at startup | Docker PostgreSQL container is stopped or `.env` is missing. | Run `docker compose up -d db` and verify `docker compose ps` shows `(healthy)`. |
+| `PostgreSQL schema is missing required tables` | Alembic migrations have not been applied yet. | Run `cd backend && alembic upgrade head`. |
+| `DATABASE_URL must point to PostgreSQL, not SQLite` | `backend/.env` still contains a `sqlite://` URL. | Replace `DATABASE_URL` with your PostgreSQL connection string from `backend/.env.example`. |
+| Neon migration fails with prepared statement or `search_path` error | Alembic ran through Neon's `-pooler` endpoint instead of the direct endpoint. | Set `DATABASE_URL_UNPOOLED` to Neon's direct (non-`-pooler`) connection string in `backend/.env`. |
 
 ---
 
-## Architecture & Project Documentation
+## Documentation
 
-- [`PROJECT_PLAN.md`](PROJECT_PLAN.md) — Requirements analysis, phases, readiness criteria, and technical risks.
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Layered system architecture with Mermaid flowcharts (overview, API flow, purchase flow, sale flow, demand adaptation).
-- [`docs/DATABASE_DESIGN.md`](docs/DATABASE_DESIGN.md) — Relational ER diagram, constraints, indexes, and accounting equations.
-- [`docs/DEVELOPMENT_GUIDE.md`](docs/DEVELOPMENT_GUIDE.md) — In-depth Middle-level developer guide explaining every architectural and coding decision in both plain language and technical depth with real snippets from this codebase.
-- [`docs/AI_DEVELOPMENT_LOG.md`](docs/AI_DEVELOPMENT_LOG.md) — Honest record of AI-assisted development workflow and transcript references.
-- [`DEVELOPMENT_CHECKLIST.md`](DEVELOPMENT_CHECKLIST.md) — Verification checklist across all 12 project stages.
-
----
-
-## Known Limitations
-
-- **Single-user local session:** No authentication/multi-tenant user login layer (intentionally omitted to keep local review friction-free).
-- **SQLite concurrency:** SQLite is ideal for local single-user or low-concurrency setups; high-concurrency production deployment should switch `DATABASE_URL` to PostgreSQL (supported cleanly by SQLAlchemy 2.x + Alembic with minimal config changes).
-- **Demand forecasting scope:** Uses deterministic exponential smoothing (transparent statistical method, not an ML/AI demand predictor) without seasonal calendar effects.
+- [`docs/REFACTORING_PLAN.md`](docs/REFACTORING_PLAN.md) — Pre-refactoring audit, file move plan, and PostgreSQL migration strategy.
+- [`docs/DATABASE_MIGRATION_REPORT.md`](docs/DATABASE_MIGRATION_REPORT.md) — Verified table-by-table SQLite → PostgreSQL row comparison and ledger checksum.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture with Mermaid diagrams.
+- [`docs/DATABASE_DESIGN.md`](docs/DATABASE_DESIGN.md) — ER diagram, PostgreSQL constraints, and financial equations.
+- [`docs/DEVELOPMENT_GUIDE.md`](docs/DEVELOPMENT_GUIDE.md) — Middle/Senior engineering guide explaining PostgreSQL, Docker volumes, Neon, SQLAlchemy, Alembic, React `main.tsx`/`App.tsx`, and all core concepts.
+- [`docs/AI_DEVELOPMENT_LOG.md`](docs/AI_DEVELOPMENT_LOG.md) — Honest record of AI-assisted development workflow.

@@ -355,4 +355,134 @@ export function useCreatePurchase() {
 1. **Переход на PostgreSQL:** Для многопользовательского продакшена достаточно заменить `DATABASE_URL` на PostgreSQL и добавить `SELECT ... FOR UPDATE` при списании остатков под высокой конкурентной нагрузкой.
 2. **Аутентификация (JWT / OAuth2):** Добавление таблицы `users` и привязки магазинов к аккаунту игрока.
 3. **Расширенная аналитика и ценообразование:** Динамические скидки на товары с истекающим сроком годности, сезонность спроса, экспорт отчётов в CSV/PDF.
-4. **Code-splitting на Frontend:** Разбиение страниц на `React.lazy` чанки для уменьшения стартового бандла Vite (сейчас основной чанк ~201 KB gzip из-за Recharts).
+---
+
+## 14. PostgreSQL, Docker, Neon, Миграция данных и Входная точка React (Архитектурный апгрейд v2.0)
+
+После первичной реализации проект прошёл инженерный рефакторинг: frontend приведён к классической структуре Vite + React + TypeScript, а backend переведён с SQLite на серверную БД **PostgreSQL 16** с поддержкой **Docker** и облачного **Neon**. Ниже — подробное объяснение каждого ключевого понятия для начинающего и опытного разработчика.
+
+### 14.1 Почему используется PostgreSQL и чем он отличается от SQLite
+
+**Простыми словами:** SQLite — это удобный бумажный блокнот в одном файле на столе одного человека. PostgreSQL — это полноценное банковское хранилище с охраной, очередью клиентов, строгим контролем типов и возможностью одновременно обслуживать десятки пользователей.
+
+**Техническая суть:**
+| Критерий | SQLite | PostgreSQL 16 |
+|---|---|---|
+| Архитектура | Встроенная библиотека, 1 файл `.db` | Отдельный сетевой сервер БД (TCP порт `5432`) |
+| Типизация | Динамическая («affinity» — можно случайно записать текст в числовую колонку) | Строгая (`NUMERIC(12,2)`, `BOOLEAN`, `TIMESTAMPTZ` проверяются на уровне движка) |
+| Конкурентная запись | Блокировка всего файла на запись | MVCC (многоверсионность) + блокировки на уровне строк (`ROW LOCK`) |
+| Внешние ключи | Отключены по умолчанию (`PRAGMA foreign_keys=ON`) | Всегда включены и строго проверяются |
+| Облако и масштабирование | Не подходит для распределённых облачных сервисов | Стандарт индустрии (Neon, AWS RDS, Supabase, Cloud SQL) |
+
+### 14.2 Что такое Neon
+
+**Простыми словами:** Neon — это «облачный PostgreSQL по подписке как электричество»: вам не нужно арендовать и настраивать Linux-сервер. Когда приложением никто не пользуется, вычислительный узел сам «засыпает» (scale-to-zero), а при первом запросе мгновенно просыпается, причём все данные надёжно лежат в облачном хранилище.
+
+**Техническая суть:** Neon разделяет хранение данных и вычисления и выдаёт **две строки подключения** к одной и той же базе:
+- **Pooled (`DATABASE_URL`, хост с `-pooler`)** — проходит через PgBouncer в transaction mode; идеально подходит для обычных HTTP-запросов веб-приложения.
+- **Direct / Unpooled (`DATABASE_URL_UNPOOLED`, без `-pooler`)** — прямое соединение с PostgreSQL; обязательно используется для DDL-миграций **Alembic** и массового переноса данных, так как миграции опираются на состояние сессии и блокировки транзакций.
+
+### 14.3 Что такое Docker Volume
+
+**Простыми словами:** Контейнер Docker — как съёмная квартира: если её пересоздать, всё внутри обнулится. **Docker Volume** (`shop_tycoon_pgdata`) — это ваш собственный внешний сейф, пристёгнутый к квартире: даже если остановить и удалить контейнер командой `docker compose down`, при следующем `docker compose up -d db` сейф подключается обратно, и все магазины, остатки и операции остаются на месте.
+
+Реальный фрагмент из `docker-compose.yml`:
+```yaml
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    volumes:
+      - shop_tycoon_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-shop_user} -d ${POSTGRES_DB:-shop_tycoon}"]
+```
+*(Команда `docker compose down -v` удаляет volume — её используют только для осознанного полного сброса базы.)*
+
+### 14.4 Как работает `DATABASE_URL`
+
+**Простыми словами:** Это полный почтовый адрес базы данных в одной строке: «каким транспортом ехать, с каким пропуском войти, по какому адресу и в какую комнату».
+
+**Техническая суть:**
+`postgresql+psycopg://shop_user:shop_password@localhost:5432/shop_tycoon?sslmode=require`
+- `postgresql+psycopg` — диалект SQLAlchemy (`postgresql`) + современный драйвер **psycopg 3**.
+- `shop_user:shop_password` — логин и пароль (хранятся только в `.env`, никогда не коммитятся в Git и маскируются через `mask_database_url` в логах).
+- `localhost:5432` — адрес и порт (или `db:5432` внутри Docker-сети, или `<endpoint>-pooler...neon.tech` в облаке Neon).
+- `shop_tycoon` — имя базы данных.
+- `?sslmode=require` — обязательное шифрование TLS для облачного Neon.
+
+Реальный фрагмент валидации из `backend/app/core/config.py`:
+```python
+    if url.startswith("sqlite"):
+        raise ValueError(
+            f"{field_name} must point to PostgreSQL, not SQLite. "
+            "Start local PostgreSQL via `docker compose up -d db` or configure Neon in backend/.env."
+        )
+    if parsed.hostname.endswith(".neon.tech"):
+        query_params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        query_params.setdefault("sslmode", "require")
+        url = urlunparse(parsed._replace(query=urlencode(query_params)))
+```
+
+### 14.5 SQLAlchemy Engine, Session и Alembic
+
+- **Engine (`backend/app/database/session.py`):** пул физических TCP-соединений к PostgreSQL. Мы включили `pool_pre_ping=True` и `pool_recycle=300` — перед выдачей соединения из пула SQLAlchemy проверяет его живость, благодаря чему приложение автоматически восстанавливается после перезапуска Docker-контейнера или выхода Neon из режима scale-to-zero.
+- **Session (`get_db`):** единица работы (*Unit of Work*) на один HTTP-запрос: отслеживает изменения объектов, открывает транзакцию, выполняет `commit()` или `rollback()` и гарантированно возвращает соединение обратно в пул в блоке `finally`.
+- **Alembic вместо `Base.metadata.create_all()`:** `create_all()` умеет только создавать отсутствующие таблицы, но не умеет добавлять колонки, менять типы или откатывать изменения в продакшене. Поэтому `create_all()` удалён из `app/main.py`, а при старте проверяется реальная схема (`verify_schema_migrated()`), управляемая версионируемыми файлами в `backend/alembic/versions/`.
+
+### 14.6 Как работает миграция данных SQLite → PostgreSQL и целостность
+
+Скрипт `backend/scripts/migrate_sqlite_to_postgres.py` переносит данные безопасно в 5 шагов:
+1. Открывает исходный `shop_tycoon.db` строго в режиме **только чтение** (`file:...?mode=ro`), предварительно сохранив резервную копию в `backend/backups/`.
+2. Читает все 13 прикладных таблиц в строгом **топологическом порядке зависимостей внешних ключей** (`stores`, `suppliers`, `game_days` → `products` → `operations` → `operation_items`, `finance_transactions` и т.д.).
+3. Явно конвертирует типы: `NUMERIC` → `Decimal(str(val))`, `0/1` → `bool`, строки дат → UTC `datetime`, сохраняет все `NULL` и оригинальные первичные ключи `id`.
+4. Вставляет все записи внутри **одной транзакции PostgreSQL** (`with pg_engine.begin():`) и сразу синхронизирует PostgreSQL-последовательности (`SELECT setval(pg_get_serial_sequence(...), MAX(id), true)`), чтобы новые записи не конфликтовали с перенесёнными `id`.
+5. Сверят количество строк по каждой из 13 таблиц и точную сумму финансового регистра (`SUM(finance_transactions.amount)`), после чего формирует отчёт `docs/DATABASE_MIGRATION_REPORT.md`. Повторный запуск скрипта идемпотентен и не создаёт дубликатов.
+
+### 14.7 Почему Frontend не подключается к PostgreSQL напрямую
+
+**Простыми словами:** Браузер пользователя — открытая среда, в которой любой может нажать F12 и прочитать весь JavaScript-код. Если бы frontend ходил в базу напрямую, любой посетитель увидел бы пароль от PostgreSQL и смог бы сам начислить себе миллион долларов или удалить все таблицы.
+
+**Техническая суть:** Все запросы идут через REST API (`frontend/src/services/api.ts` → FastAPI). Backend выступает единым шлюзом безопасности, валидации, транзакций и бизнес-правил (атомарная проверка остатков и баланса, `Decimal`-учёт, аудит).
+
+### 14.8 Входная точка React-приложения: как связаны `index.html`, `main.tsx` и `App.tsx`
+
+**Простыми словами:** `index.html` — это пустая сцена с единственным контейнером `<div id="root">`. `main.tsx` — режиссёр, который находит эту сцену, подключает глобальные стили и выводит на неё главный спектакль `<App />`. А `App.tsx` — корневой каркас, который оборачивает приложение в общие провайдеры (`QueryClientProvider` для кэша API и `ToastProvider` для уведомлений) и передаёт управление макету `AppLayout.tsx`.
+
+Реальный код `frontend/src/main.tsx`:
+```tsx
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import App from './App'
+import './index.css'
+import './App.css'
+
+const rootElement = document.getElementById('root')
+if (!rootElement) {
+  throw new Error('Root element #root was not found in index.html.')
+}
+
+createRoot(rootElement).render(
+  <StrictMode>
+    <App />
+  </StrictMode>
+)
+```
+
+Реальный код `frontend/src/App.tsx`:
+```tsx
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ToastProvider } from './components/common/ToastProvider'
+import { AppLayout } from './components/layout/AppLayout'
+
+export default function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <AppLayout />
+      </ToastProvider>
+    </QueryClientProvider>
+  )
+}
+```
+Такое разделение отвечает стандарту Vite + React: `main.tsx` отвечает только за монтирование в DOM, `App.tsx` — за глобальные провайдеры, `AppLayout.tsx` — за навигацию и каркас, а страницы в `src/pages/` — за конкретные экраны.

@@ -1,6 +1,16 @@
-# Database Design — Shop Tycoon
+# Database Design — Shop Tycoon (PostgreSQL 16 & Neon)
 
-## 1. Entity-Relationship Diagram
+## 1. Engine & Deployment Model
+
+Shop Tycoon runs on **PostgreSQL 16** via **SQLAlchemy 2.x** and **psycopg 3** (`postgresql+psycopg://`), with schema lifecycle managed strictly through **Alembic** (`alembic upgrade head`).
+
+- **Local Development:** PostgreSQL 16 Alpine container managed by `docker-compose.yml` with persistent named Docker volume `shop_tycoon_pgdata` (survives container restarts and `docker compose down`).
+- **Cloud Deployment (Neon):** Serverless Lakebase PostgreSQL with TLS (`sslmode=require`), automatic connection health checks (`pool_pre_ping=True`) for scale-to-zero resilience, pooled endpoint (`DATABASE_URL` with `-pooler`) for runtime queries, and direct endpoint (`DATABASE_URL_UNPOOLED`) for Alembic migrations and bulk data migration.
+- **No SQLite Fallback:** Application startup validates a PostgreSQL `DATABASE_URL` and checks Alembic-managed tables explicitly rather than calling `Base.metadata.create_all()`.
+
+---
+
+## 2. Entity-Relationship Diagram
 
 ```mermaid
 erDiagram
@@ -29,49 +39,49 @@ erDiagram
     AUTOMATION_RULES ||--o{ AUTOMATION_LOGS : emits
 
     STORES {
-        int id PK
-        string name
-        string store_type
+        serial id PK
+        varchar name
+        varchar store_type
         int level
-        string status
+        varchar status
         numeric initial_capital
         numeric daily_operating_cost
-        datetime created_at
+        timestamptz created_at
     }
 
     SUPPLIERS {
-        int id PK
-        string name UK
-        string category_focus
-        string reliability_note
-        datetime created_at
+        serial id PK
+        varchar name UK
+        varchar category_focus
+        varchar reliability_note
+        timestamptz created_at
     }
 
     PRODUCTS {
-        int id PK
-        string sku UK
-        string name UK
-        string description
-        string category
-        string icon
+        serial id PK
+        varchar sku UK
+        varchar name UK
+        varchar description
+        varchar category
+        varchar icon
         int supplier_id FK
         numeric base_purchase_price
         numeric base_selling_price
         boolean is_active
-        datetime created_at
+        timestamptz created_at
     }
 
     INVENTORIES {
-        int id PK
+        serial id PK
         int store_id FK
         int product_id FK
         int quantity
         numeric avg_unit_cost
-        datetime updated_at
+        timestamptz updated_at
     }
 
     GAME_DAYS {
-        int id PK
+        serial id PK
         int day_number UK
         int seed
         int total_customers
@@ -81,25 +91,25 @@ erDiagram
         numeric total_cogs
         numeric total_operating_expenses
         text summary_json
-        datetime created_at
+        timestamptz created_at
     }
 
     OPERATIONS {
-        int id PK
+        serial id PK
         int store_id FK
         int game_day_id FK
         int supplier_id FK
-        string operation_type
-        string source
+        varchar operation_type
+        varchar source
         numeric total_amount
         numeric balance_before
         numeric balance_after
-        string description
-        datetime created_at
+        varchar description
+        timestamptz created_at
     }
 
     OPERATION_ITEMS {
-        int id PK
+        serial id PK
         int operation_id FK
         int product_id FK
         int quantity
@@ -111,43 +121,43 @@ erDiagram
     }
 
     FINANCE_TRANSACTIONS {
-        int id PK
+        serial id PK
         int store_id FK
         int operation_id FK
-        string transaction_type
+        varchar transaction_type
         numeric amount
-        string description
-        datetime created_at
+        varchar description
+        timestamptz created_at
     }
 
     AUTOMATION_RULES {
-        int id PK
-        string name
+        serial id PK
+        varchar name
         int store_id FK
         int product_id FK
         int minimum_quantity
         int reorder_quantity
         boolean is_active
-        datetime created_at
-        datetime updated_at
+        timestamptz created_at
+        timestamptz updated_at
     }
 
     AUTOMATION_LOGS {
-        int id PK
+        serial id PK
         int rule_id FK
         int store_id FK
         int product_id FK
         int operation_id FK
-        string status
+        varchar status
         int stock_at_check
         int requested_quantity
         numeric estimated_cost
-        string message
-        datetime created_at
+        varchar message
+        timestamptz created_at
     }
 
     DEMAND_PROFILES {
-        int id PK
+        serial id PK
         int store_id FK
         int product_id FK
         numeric base_demand
@@ -156,11 +166,11 @@ erDiagram
         numeric min_demand
         numeric max_demand
         int last_adapted_day
-        datetime updated_at
+        timestamptz updated_at
     }
 
     DEMAND_ADAPTATION_LOGS {
-        int id PK
+        serial id PK
         int store_id FK
         int product_id FK
         numeric previous_demand
@@ -168,63 +178,56 @@ erDiagram
         numeric new_demand
         numeric adaptation_factor
         int period_days
-        string reason
-        datetime created_at
+        varchar reason
+        timestamptz created_at
     }
 
     BUSINESS_STATE {
         int id PK
-        string stage
+        varchar stage
         int current_day
-        datetime unlocked_at_shop
-        datetime unlocked_at_chain
-        datetime updated_at
+        timestamptz unlocked_at_shop
+        timestamptz unlocked_at_chain
+        timestamptz updated_at
     }
 ```
 
 ---
 
-## 2. Key Integrity Constraints
+## 3. PostgreSQL Data Types & Integrity Constraints
 
-- **Foreign Keys:** Enforced in SQLite via `PRAGMA foreign_keys=ON` on every connection.
+- **Native PostgreSQL Types:**
+  - Exact money & demand: `NUMERIC(12, 2)`, `NUMERIC(12, 4)` (weighted average cost), `NUMERIC(8, 2)`, `NUMERIC(4, 2)` mapped strictly to Python `Decimal`.
+  - Timestamps: `TIMESTAMP WITH TIME ZONE` (`DateTime(timezone=True)`) storing UTC instants.
+  - Booleans: native `BOOLEAN`.
+  - Primary keys: `INTEGER` backed by PostgreSQL `SERIAL` sequences (`<table_name>_id_seq`), synchronized via `setval(pg_get_serial_sequence(...), MAX(id), true)` after data migration.
+- **Native Foreign Keys:** Always enforced by PostgreSQL (`ON DELETE CASCADE`, `ON DELETE RESTRICT`, `ON DELETE SET NULL`).
 - **Unique Constraints:**
-  - `inventories(store_id, product_id)` — guarantees a product can never appear twice in the same store's inventory.
-  - `automation_rules(store_id, product_id)` — prevents conflicting duplicate auto-reorder rules for the same store and product.
-  - `demand_profiles(store_id, product_id)` — one active demand forecast profile per store/product pair.
-  - `products.sku`, `products.name`, `suppliers.name`, `game_days.day_number`.
+  - `inventories(store_id, product_id)`
+  - `automation_rules(store_id, product_id)`
+  - `demand_profiles(store_id, product_id)`
+  - `products.sku`, `products.name`, `suppliers.name`, `game_days.day_number`
 - **CHECK Constraints:**
-  - `inventories.quantity >= 0` — prevents negative stock at the database level.
-  - `inventories.avg_unit_cost >= 0`.
-  - `products.base_purchase_price > 0` and `products.base_selling_price > 0`.
-  - `operation_items.quantity > 0`, `unit_price >= 0`, `unit_cost_snapshot >= 0`, `stock_before >= 0`, `stock_after >= 0`.
-  - `operations.total_amount >= 0`.
-  - `finance_transactions.amount != 0`.
-  - `automation_rules.minimum_quantity >= 0` and `reorder_quantity > 0`.
-  - `demand_profiles.base_demand > 0`, `current_demand > 0`, `adaptation_factor > 0 AND adaptation_factor <= 1`.
-- **Indexes:** Added on `store_id`, `product_id`, `operation_id`, `operation_type`, `transaction_type`, `game_day_id`, and `created_at` to keep filtered/sorted tables fast as operations grow.
+  - `inventories.quantity >= 0`, `avg_unit_cost >= 0`
+  - `products.base_purchase_price > 0`, `base_selling_price > 0`
+  - `operation_items.quantity > 0`, `stock_before >= 0`, `stock_after >= 0`
+  - `finance_transactions.amount != 0`
+  - `automation_rules.minimum_quantity >= 0`, `reorder_quantity > 0`
+  - `demand_profiles.adaptation_factor > 0 AND adaptation_factor <= 1`
+- **Indexes:** Composite and single-column B-tree indexes on `(store_id, product_id)`, `(store_id, created_at)`, `(operation_type, created_at)`, `(store_id, transaction_type)`, and all foreign key columns.
 
 ---
 
-## 3. Financial & Accounting Model
+## 4. Financial & Accounting Model
 
-### Monetary Precision
-All currency fields use `Numeric(12, 2)` (and `Numeric(12, 4)` for `avg_unit_cost` to minimize rounding drift during weighted-average recalculation) mapped to Python `Decimal`. Floating-point `float` is never used for money.
-
-### Cash Flow vs. Profit Separation
 1. **Cash Balance (Ledger Sum):**
    `Cash Balance = Initial Capital + Sale Income - Purchase Payments - Operating Expenses - Owner Withdrawals`
-   Every cash movement creates an immutable `FinanceTransaction` row linked to an `Operation`.
 2. **Inventory Valuation & Cost of Goods Sold (COGS):**
-   - Buying inventory **reduces cash** and **increases inventory value** (an asset swap, NOT an immediate P&L expense).
-   - Weighted average unit cost updates on purchase:
-     `new_avg_cost = (old_qty * old_avg_cost + bought_qty * purchase_price) / (old_qty + bought_qty)`
-   - Selling inventory records `unit_cost_snapshot = inventory.avg_unit_cost` on `OperationItem`. Changing product prices later never alters historical COGS or revenue.
-3. **Profit & Loss (P&L):**
-   - `Revenue = SUM(sale_income)`
-   - `COGS = SUM(sale_item.quantity * sale_item.unit_cost_snapshot)`
+   - Buying inventory moves cash into Inventory Value (`new_avg_cost = (old_qty * old_avg_cost + bought_qty * purchase_price) / (old_qty + bought_qty)`).
+   - Selling inventory snapshots `unit_cost_snapshot = inventory.avg_unit_cost` on `OperationItem`.
+3. **Accrual P&L:**
    - `Gross Profit = Revenue - COGS`
    - `Net Profit = Gross Profit - Operating Expenses`
-   - `Owner Withdrawals` are reported separately and **never subtracted from Net Profit**.
+   - `Owner Withdrawals` never reduce Net Profit.
 4. **Reconciliation Identity:**
    `Cash Balance + Inventory Value == Initial Capital + Net Profit - Owner Withdrawals`
-   `FinanceService.reconcile()` checks this accounting identity plus 5 additional invariants (initial capital match, ledger sum match, sales totals match, COGS match, and zero negative stock).
