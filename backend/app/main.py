@@ -1,6 +1,7 @@
-"""FastAPI application entrypoint for Shop Tycoon."""
+"""FastAPI application entrypoint for Shop Tycoon (PostgreSQL + Alembic)."""
 
 from contextlib import asynccontextmanager
+import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -10,14 +11,24 @@ from app.api.operations_finance import router as operations_finance_router
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.database.seed import seed_initial_data
-from app.database.session import Base, SessionLocal, engine
+from app.database.session import (
+    SessionLocal,
+    verify_database_connection,
+    verify_schema_migrated,
+)
 import app.models  # noqa: F401
+
+logger = logging.getLogger("shop_tycoon")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Ensure schema exists if launched without running Alembic manually, then seed idempotently
-    Base.metadata.create_all(bind=engine)
+    # Verify PostgreSQL connectivity and Alembic-managed schema (no create_all() in production!)
+    verify_database_connection()
+    verify_schema_migrated()
+    logger.info("Connected to PostgreSQL target: %s", settings.safe_database_target)
+
+    # Seed initial starter store ONLY when the PostgreSQL database has zero stores
     db = SessionLocal()
     try:
         seed_initial_data(db)
@@ -30,10 +41,12 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
+        debug=settings.debug,
         description=(
-            "Full-stack retail tycoon simulation API with strict Decimal accounting, "
-            "atomic inventory operations, seeded day simulation, auto-reordering, "
-            "exponential smoothing demand adaptation, and multi-store progression."
+            "Full-stack retail tycoon simulation API powered by PostgreSQL (Docker & Neon), "
+            "SQLAlchemy 2.x, Alembic migrations, strict Decimal accounting, atomic operations, "
+            "seeded day simulation, auto-reordering, exponential smoothing demand adaptation, "
+            "and multi-store progression."
         ),
         lifespan=lifespan,
     )
@@ -50,7 +63,13 @@ def create_app() -> FastAPI:
 
     @app.get("/api/v1/health", tags=["Health"])
     def health_check() -> dict[str, str]:
-        return {"status": "ok", "app": settings.app_name, "version": settings.app_version}
+        return {
+            "status": "ok",
+            "app": settings.app_name,
+            "version": settings.app_version,
+            "env": settings.app_env,
+            "database": "postgresql",
+        }
 
     app.include_router(catalog_router, prefix="/api/v1")
     app.include_router(operations_finance_router, prefix="/api/v1")

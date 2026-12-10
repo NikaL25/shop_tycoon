@@ -1,31 +1,31 @@
-"""SQLAlchemy 2.x engine, declarative base, and FastAPI session dependency."""
+"""SQLAlchemy 2.x PostgreSQL engine, declarative base, and FastAPI session dependency."""
 
 from collections.abc import Generator
-from sqlalchemy import create_engine, event
+import time
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from app.core.config import settings
+from app.core.config import mask_database_url, normalize_postgres_url, settings
 
 
 class Base(DeclarativeBase):
     """Shared SQLAlchemy Declarative Base for all ORM models."""
 
 
-def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
-    """Enforce SQLite foreign key constraints on every connection."""
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.close()
-
-
 def create_db_engine(database_url: str | None = None) -> Engine:
-    url = database_url or settings.database_url
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    eng = create_engine(url, connect_args=connect_args, future=True)
-    if url.startswith("sqlite"):
-        event.listen(eng, "connect", _enable_sqlite_foreign_keys)
-    return eng
+    """Create a PostgreSQL SQLAlchemy 2.x engine configured for Docker & Neon."""
+    url = normalize_postgres_url(database_url or settings.database_url)
+    return create_engine(
+        url,
+        future=True,
+        pool_pre_ping=True,   # Safely recovers connections after Neon scale-to-zero or container restarts
+        pool_recycle=300,     # Recycle idle connections every 5 minutes
+        pool_size=5,
+        max_overflow=10,
+        echo=False,
+    )
 
 
 engine = create_db_engine()
@@ -37,8 +37,50 @@ SessionLocal = sessionmaker(
 )
 
 
+def verify_database_connection(
+    target_engine: Engine | None = None,
+    *,
+    retries: int = 5,
+    delay_seconds: float = 1.0,
+) -> None:
+    """Verify PostgreSQL connectivity at startup with clear, credential-safe error reporting."""
+    eng = target_engine or engine
+    safe_target = mask_database_url(str(eng.url))
+    last_error: Exception | None = None
+
+    for attempt in range(1, retries + 1):
+        try:
+            with eng.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            return
+        except OperationalError as exc:
+            last_error = exc
+            if attempt < retries:
+                time.sleep(delay_seconds)
+
+    raise RuntimeError(
+        f"Unable to connect to PostgreSQL at {safe_target} after {retries} attempts. "
+        "Verify that Docker PostgreSQL is running (`docker compose up -d db`) "
+        "or check your Neon DATABASE_URL and network/SSL settings in backend/.env."
+    ) from last_error
+
+
+def verify_schema_migrated(target_engine: Engine | None = None) -> None:
+    """Ensure Alembic migrations have been applied rather than auto-creating tables."""
+    eng = target_engine or engine
+    inspector = inspect(eng)
+    existing_tables = set(inspector.get_table_names())
+    required = {"stores", "products", "operations", "finance_transactions"}
+    missing = sorted(required - existing_tables)
+    if missing:
+        raise RuntimeError(
+            f"PostgreSQL schema is missing required tables: {', '.join(missing)}. "
+            "Run Alembic migrations first: `cd backend && alembic upgrade head`."
+        )
+
+
 def get_db() -> Generator[Session, None, None]:
-    """FastAPI dependency yielding a database session per HTTP request."""
+    """FastAPI dependency yielding a PostgreSQL database session per HTTP request."""
     db = SessionLocal()
     try:
         yield db

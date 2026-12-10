@@ -16,13 +16,14 @@ htmlcov/
 .env.*
 !.env.example
 
-# SQLite Local Databases
+# SQLite Local Databases & Backups
 *.db
 *.sqlite
 *.sqlite3
 *.db-journal
 *.db-wal
 *.db-shm
+backend/backups/
 
 # Frontend / Node
 node_modules/
