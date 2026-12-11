@@ -1,5 +1,6 @@
 """Application settings loaded from environment variables (Async PostgreSQL / Neon + JWT Auth)."""
 
+import os
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -82,13 +83,15 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
-    cookie_secure: bool = False
-    cookie_samesite: str = "lax"
+    cookie_secure: bool | None = None
+    cookie_samesite: str | None = None
 
     cors_origins: str = (
         "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,"
         "https://shop-tycoon-chi.vercel.app"
     )
+    # Allows Vercel preview deployments for this project alongside exact CORS_ORIGINS
+    cors_origin_regex: str | None = r"^https://shop-tycoon(-[a-z0-9-]+)?\.vercel\.app$"
     max_simulation_days_per_run: int = 30
     max_operations_per_simulation: int = 2000
     default_adaptation_alpha: Decimal = Decimal("0.30")
@@ -130,16 +133,40 @@ class Settings(BaseSettings):
 
     @field_validator("cookie_samesite")
     @classmethod
-    def _validate_cookie_samesite(cls, value: str) -> str:
-        normalized = (value or "lax").strip().lower()
+    def _validate_cookie_samesite(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        normalized = value.strip().lower()
         if normalized not in {"lax", "strict", "none"}:
             raise ValueError("COOKIE_SAMESITE must be one of: lax, strict, none.")
         return normalized
 
+    @field_validator("cors_origin_regex")
+    @classmethod
+    def _validate_cors_origin_regex(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return value.strip()
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production" or bool(os.getenv("RENDER"))
+
+    @property
+    def effective_cookie_samesite(self) -> str:
+        """Default to SameSite=none in production/Render (cross-origin Vercel -> Render), lax locally."""
+        if self.cookie_samesite is not None:
+            return self.cookie_samesite
+        return "none" if self.is_production else "lax"
+
     @property
     def effective_cookie_secure(self) -> bool:
-        """Browsers require Secure=True whenever SameSite=None (cross-site HTTPS)."""
-        return True if self.cookie_samesite == "none" else self.cookie_secure
+        """Browsers require Secure=True whenever SameSite=None or running on HTTPS production."""
+        if self.effective_cookie_samesite == "none":
+            return True
+        if self.cookie_secure is not None:
+            return self.cookie_secure
+        return self.is_production
 
     @property
     def migration_database_url(self) -> str:

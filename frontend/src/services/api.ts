@@ -37,13 +37,17 @@ function resolveApiBase(rawUrl?: string): string {
 }
 
 const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE_URL)
+const IS_CROSS_ORIGIN_API = /^https?:\/\//i.test(API_BASE)
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 let unauthorizedHandler: (() => void) | null = null
 let activeRefreshPromise: Promise<boolean> | null = null
-// Fallback CSRF storage for cross-origin deployments (e.g. Vercel -> Render) where document.cookie cannot read backend cookies
+// In-memory auth tokens for cross-origin deployments (Vercel -> Render):
+// - inMemoryCsrfToken: needed because document.cookie on vercel.app cannot read csrf_token cookie set by onrender.com
+// - inMemoryAccessToken: fallback Bearer token if a browser blocks 3rd-party cookies (e.g. Safari ITP / Incognito)
 let inMemoryCsrfToken: string | null = null
+let inMemoryAccessToken: string | null = null
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler
@@ -51,21 +55,22 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 
 export function clearCsrfToken(): void {
   inMemoryCsrfToken = null
+  inMemoryAccessToken = null
 }
 
-function captureCsrfToken(res: Response, payload?: unknown): void {
+function captureAuthTokens(res: Response, payload?: unknown): void {
   const headerToken = res.headers.get('X-CSRF-Token')
   if (headerToken) {
     inMemoryCsrfToken = headerToken
-    return
   }
-  if (
-    payload &&
-    typeof payload === 'object' &&
-    'csrf_token' in payload &&
-    typeof (payload as { csrf_token?: unknown }).csrf_token === 'string'
-  ) {
-    inMemoryCsrfToken = (payload as { csrf_token: string }).csrf_token
+  if (payload && typeof payload === 'object') {
+    const record = payload as { csrf_token?: unknown; access_token?: unknown }
+    if (typeof record.csrf_token === 'string' && record.csrf_token) {
+      inMemoryCsrfToken = record.csrf_token
+    }
+    if (IS_CROSS_ORIGIN_API && typeof record.access_token === 'string' && record.access_token) {
+      inMemoryAccessToken = record.access_token
+    }
   }
 }
 
@@ -112,6 +117,9 @@ function buildHeaders(method: string, extra?: HeadersInit): Headers {
   if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
+  if (IS_CROSS_ORIGIN_API && inMemoryAccessToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemoryAccessToken}`)
+  }
   if (MUTATING_METHODS.has(method.toUpperCase())) {
     const csrf = getCookie('csrf_token') || inMemoryCsrfToken
     if (csrf && !headers.has('X-CSRF-Token')) {
@@ -139,7 +147,7 @@ async function tryRefreshSession(): Promise<boolean> {
         } catch {
           body = null
         }
-        captureCsrfToken(res, body)
+        captureAuthTokens(res, body)
       }
       return res.ok
     } catch {
@@ -160,7 +168,7 @@ async function request<T>(path: string, init?: RequestInit, allowRefresh = true)
     headers: buildHeaders(method, init?.headers),
   })
 
-  captureCsrfToken(res)
+  captureAuthTokens(res)
 
   if (res.status === 401 && allowRefresh && !path.startsWith('/auth/')) {
     const refreshed = await tryRefreshSession()
@@ -183,7 +191,7 @@ async function request<T>(path: string, init?: RequestInit, allowRefresh = true)
   }
 
   const data = (await res.json()) as T
-  captureCsrfToken(res, data)
+  captureAuthTokens(res, data)
   return data
 }
 
