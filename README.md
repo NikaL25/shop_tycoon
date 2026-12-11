@@ -4,6 +4,9 @@
 
 **A full-stack multi-user retail business simulator featuring real double-entry-style Decimal accounting, PostgreSQL row-level locking, reproducible day simulation, auto-reordering, and an evolving interactive store world.**
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://shop-tycoon-cufmbb3qz-nikas-projects-d0d958bd.vercel.app/)
+[![Swagger API](https://img.shields.io/badge/Live%20API%20Docs-Render-46E3B7?style=for-the-badge&logo=render&logoColor=black)](https://shop-tycoon.onrender.com/docs)
+
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Async-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
@@ -11,13 +14,15 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Pytest](https://img.shields.io/badge/Tests-22%20Async%20Passing-10B981?logo=pytest&logoColor=white)](#running-automated-tests)
 
-[Quick Start](#-quick-start-run-locally-in-3-minutes) · [Create Account & Walkthrough](#-how-to-use--test-the-app-start-here) · [Screenshots](#-screenshots) · [Features](#-key-features) · [Architecture](#-tech-stack--project-structure) · [Neon Cloud](#-connecting-to-neon-cloud-postgresql) · [Troubleshooting](#-troubleshooting)
+[Live Demo](https://shop-tycoon-cufmbb3qz-nikas-projects-d0d958bd.vercel.app/) · [Quick Start](QUICK_START.md) · [Create Account & Walkthrough](WALKTHROUGH.md) · [Screenshots](#screenshots) · [Features](#key-features) · [Architecture](ARCHITECTURE.md) · [Cloud & Neon Deploy](DEPLOYMENT.md) · [Troubleshooting](TROUBLESHOOTING.md)
 
 <br />
 
 ![Shop Tycoon Command Center Dashboard](screenshots/01_dashboard.png)
 
 </div>
+
+> **Try It Live:** Open **[https://shop-tycoon-cufmbb3qz-nikas-projects-d0d958bd.vercel.app/](https://shop-tycoon-cufmbb3qz-nikas-projects-d0d958bd.vercel.app/)**, click **Create an account** (`/register`), and start playing immediately with `$1,500.00` starting capital! *(First request may take ~30s while Render's free tier wakes up.)*
 
 ---
 
@@ -373,4 +378,13 @@ python scripts/migrate_sqlite_to_postgres.py
 | Neon Alembic migration fails on `-pooler` | PgBouncer transaction pooling conflicts with Alembic DDL locks. | Set `DATABASE_URL_UNPOOLED` to Neon's direct (non-`-pooler`) endpoint in `backend/.env`. |
 
 ---
+
+## Quick Guides (Repository Root)
+
+- **[Live Demo on Vercel](https://shop-tycoon-cufmbb3qz-nikas-projects-d0d958bd.vercel.app/)** — Try the deployed app in your browser right now
+- [`QUICK_START.md`](QUICK_START.md) — Local setup in 3 minutes (Docker PostgreSQL 16, Windows & macOS/Linux, tests)
+- [`WALKTHROUGH.md`](WALKTHROUGH.md) — First-time account registration & 5-minute interactive feature tour
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — System architecture diagram, accounting formulas, row locking & directory layout
+- [`DEPLOYMENT.md`](DEPLOYMENT.md) — Vercel + Render + Neon Cloud PostgreSQL deployment & environment variables
+- [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) — Quick fixes for common setup, auth, CORS & PostgreSQL issues
 
