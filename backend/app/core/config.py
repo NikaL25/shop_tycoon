@@ -85,7 +85,10 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     cookie_samesite: str = "lax"
 
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173"
+    cors_origins: str = (
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,"
+        "https://shop-tycoon-chi.vercel.app"
+    )
     max_simulation_days_per_run: int = 30
     max_operations_per_simulation: int = 2000
     default_adaptation_alpha: Decimal = Decimal("0.30")
@@ -125,6 +128,19 @@ class Settings(BaseSettings):
             )
         return cleaned
 
+    @field_validator("cookie_samesite")
+    @classmethod
+    def _validate_cookie_samesite(cls, value: str) -> str:
+        normalized = (value or "lax").strip().lower()
+        if normalized not in {"lax", "strict", "none"}:
+            raise ValueError("COOKIE_SAMESITE must be one of: lax, strict, none.")
+        return normalized
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        """Browsers require Secure=True whenever SameSite=None (cross-site HTTPS)."""
+        return True if self.cookie_samesite == "none" else self.cookie_secure
+
     @property
     def migration_database_url(self) -> str:
         """Direct connection URL for Alembic migrations (prefers DATABASE_URL_UNPOOLED for Neon)."""
@@ -136,7 +152,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
 
 
 settings = Settings()

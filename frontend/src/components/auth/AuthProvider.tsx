@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { api, setUnauthorizedHandler } from '../../services/api'
+import { api, clearCsrfToken, setUnauthorizedHandler } from '../../services/api'
 import type { User } from '../../types/api'
 
 interface AuthContextValue {
@@ -19,6 +19,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true)
 
   const clearClientSession = useCallback(() => {
+    clearCsrfToken()
     setUser(null)
     queryClient.clear()
   }, [queryClient])

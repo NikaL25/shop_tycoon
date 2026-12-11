@@ -25,15 +25,48 @@ import type {
   User,
 } from '../types/api'
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/+$/, '')
+function resolveApiBase(rawUrl?: string): string {
+  const cleaned = (rawUrl ?? '').trim().replace(/\/+$/, '')
+  if (!cleaned) {
+    return '/api/v1'
+  }
+  if (/^https?:\/\//i.test(cleaned)) {
+    return cleaned.endsWith('/api/v1') ? cleaned : `${cleaned}/api/v1`
+  }
+  return cleaned
+}
+
+const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE_URL)
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 let unauthorizedHandler: (() => void) | null = null
 let activeRefreshPromise: Promise<boolean> | null = null
+// Fallback CSRF storage for cross-origin deployments (e.g. Vercel -> Render) where document.cookie cannot read backend cookies
+let inMemoryCsrfToken: string | null = null
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler
+}
+
+export function clearCsrfToken(): void {
+  inMemoryCsrfToken = null
+}
+
+function captureCsrfToken(res: Response, payload?: unknown): void {
+  const headerToken = res.headers.get('X-CSRF-Token')
+  if (headerToken) {
+    inMemoryCsrfToken = headerToken
+    return
+  }
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    'csrf_token' in payload &&
+    typeof (payload as { csrf_token?: unknown }).csrf_token === 'string'
+  ) {
+    inMemoryCsrfToken = (payload as { csrf_token: string }).csrf_token
+  }
 }
 
 export class ApiClientError extends Error {
@@ -80,7 +113,7 @@ function buildHeaders(method: string, extra?: HeadersInit): Headers {
     headers.set('Content-Type', 'application/json')
   }
   if (MUTATING_METHODS.has(method.toUpperCase())) {
-    const csrf = getCookie('csrf_token')
+    const csrf = getCookie('csrf_token') || inMemoryCsrfToken
     if (csrf && !headers.has('X-CSRF-Token')) {
       headers.set('X-CSRF-Token', csrf)
     }
@@ -99,6 +132,15 @@ async function tryRefreshSession(): Promise<boolean> {
         credentials: 'include',
         headers: buildHeaders('POST'),
       })
+      if (res.ok) {
+        let body: unknown = null
+        try {
+          body = await res.json()
+        } catch {
+          body = null
+        }
+        captureCsrfToken(res, body)
+      }
       return res.ok
     } catch {
       return false
@@ -117,6 +159,8 @@ async function request<T>(path: string, init?: RequestInit, allowRefresh = true)
     credentials: 'include',
     headers: buildHeaders(method, init?.headers),
   })
+
+  captureCsrfToken(res)
 
   if (res.status === 401 && allowRefresh && !path.startsWith('/auth/')) {
     const refreshed = await tryRefreshSession()
@@ -138,7 +182,9 @@ async function request<T>(path: string, init?: RequestInit, allowRefresh = true)
     throw new ApiClientError(msg, code, res.status, payload?.error?.details)
   }
 
-  return (await res.json()) as T
+  const data = (await res.json()) as T
+  captureCsrfToken(res, data)
+  return data
 }
 
 export const api = {

@@ -102,6 +102,22 @@ def decode_jwt_token(token: str, *, expected_type: str) -> dict[str, Any]:
     return payload
 
 
+def set_csrf_cookie(response: Response, csrf_token: str) -> None:
+    refresh_max_age = settings.refresh_token_expire_days * 86400
+    secure = settings.effective_cookie_secure
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        secure=secure,
+        samesite=settings.cookie_samesite,
+        path="/",
+        max_age=refresh_max_age,
+    )
+    # Expose token in response header so cross-origin SPAs (e.g. Vercel -> Render) can read it
+    response.headers[CSRF_HEADER_NAME] = csrf_token
+
+
 def set_auth_cookies(
     response: Response,
     *,
@@ -111,12 +127,13 @@ def set_auth_cookies(
 ) -> None:
     access_max_age = settings.access_token_expire_minutes * 60
     refresh_max_age = settings.refresh_token_expire_days * 86400
+    secure = settings.effective_cookie_secure
 
     response.set_cookie(
         key=ACCESS_COOKIE_NAME,
         value=access_token,
         httponly=True,
-        secure=settings.cookie_secure,
+        secure=secure,
         samesite=settings.cookie_samesite,
         path="/api/v1",
         max_age=access_max_age,
@@ -125,24 +142,35 @@ def set_auth_cookies(
         key=REFRESH_COOKIE_NAME,
         value=refresh_token,
         httponly=True,
-        secure=settings.cookie_secure,
+        secure=secure,
         samesite=settings.cookie_samesite,
         path="/api/v1/auth",
         max_age=refresh_max_age,
     )
-    # Non-HttpOnly double-submit CSRF token readable by SPA to send in X-CSRF-Token header
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=settings.cookie_secure,
-        samesite=settings.cookie_samesite,
-        path="/",
-        max_age=refresh_max_age,
-    )
+    # Double-submit CSRF token cookie + exposed X-CSRF-Token header for cross-origin SPAs
+    set_csrf_cookie(response, csrf_token)
 
 
 def clear_auth_cookies(response: Response) -> None:
-    response.delete_cookie(key=ACCESS_COOKIE_NAME, path="/api/v1")
-    response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/api/v1/auth")
-    response.delete_cookie(key=CSRF_COOKIE_NAME, path="/")
+    secure = settings.effective_cookie_secure
+    response.delete_cookie(
+        key=ACCESS_COOKIE_NAME,
+        path="/api/v1",
+        httponly=True,
+        secure=secure,
+        samesite=settings.cookie_samesite,
+    )
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        path="/api/v1/auth",
+        httponly=True,
+        secure=secure,
+        samesite=settings.cookie_samesite,
+    )
+    response.delete_cookie(
+        key=CSRF_COOKIE_NAME,
+        path="/",
+        httponly=False,
+        secure=secure,
+        samesite=settings.cookie_samesite,
+    )

@@ -5,9 +5,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, verify_csrf_if_cookie_auth
 from app.core.security import (
+    CSRF_COOKIE_NAME,
+    CSRF_HEADER_NAME,
     REFRESH_COOKIE_NAME,
     clear_auth_cookies,
+    generate_csrf_token,
     set_auth_cookies,
+    set_csrf_cookie,
 )
 from app.database.session import get_db
 from app.models import User
@@ -116,5 +120,15 @@ async def logout(
 
 
 @router.get("/me", response_model=UserResponse)
-async def get_me(current_user: User = Depends(get_current_user)) -> UserResponse:
+async def get_me(
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+) -> UserResponse:
+    # Re-expose active CSRF token in response header so cross-origin SPAs recover it after page reload
+    csrf_token = request.cookies.get(CSRF_COOKIE_NAME)
+    if csrf_token:
+        response.headers[CSRF_HEADER_NAME] = csrf_token
+    else:
+        set_csrf_cookie(response, generate_csrf_token())
     return UserResponse.model_validate(current_user)

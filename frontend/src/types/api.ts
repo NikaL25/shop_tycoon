@@ -26,6 +26,7 @@ export interface AuthResponse {
   user: User
   access_token: string
   token_type: string
+  csrf_token?: string
 }
 
 export interface Store {
