@@ -14,7 +14,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Pytest](https://img.shields.io/badge/Tests-22%20Async%20Passing-10B981?logo=pytest&logoColor=white)](#running-automated-tests)
 
-[Live Demo](https://shop-tycoon-cufmbb3qz-nikas-projects-d0d958bd.vercel.app/) · [Quick Start](QUICK_START.md) · [Create Account & Walkthrough](WALKTHROUGH.md) · [Screenshots](#screenshots) · [Features](#key-features) · [Architecture](ARCHITECTURE.md) · [Cloud & Neon Deploy](DEPLOYMENT.md) · [Troubleshooting](TROUBLESHOOTING.md)
+[Live Demo](https://shop-tycoon-cufmbb3qz-nikas-projects-d0d958bd.vercel.app/) · [Backend Health](https://shop-tycoon.onrender.com/api/v1/health) · [API Docs (Swagger)](https://shop-tycoon.onrender.com/docs) · [Quick Start](QUICK_START.md) · [Create Account & Walkthrough](WALKTHROUGH.md) · [Screenshots](#screenshots) · [Features](#key-features) · [Architecture](ARCHITECTURE.md) · [Cloud & Neon Deploy](DEPLOYMENT.md) · [Troubleshooting](TROUBLESHOOTING.md) 
 
 <br />
 
